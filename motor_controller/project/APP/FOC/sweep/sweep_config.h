@@ -70,8 +70,14 @@
 
 /* Commissioning protections, at the MOTOR SHAFT. Values are unchanged.
  * A configuration refactor is not authorization to relax these limits. */
+/* Select only the RUNNING control branch. Calibration and mode definitions
+ * remain independent. The current sweep adapter measures CST; future outer-loop
+ * tests can extend its own admission without changing the shared mode list. */
 #ifndef FOC_SWEEP_ENABLED
-#define FOC_SWEEP_ENABLED                 0
+#define FOC_SWEEP_ENABLED 0
+#endif
+#if FOC_SWEEP_ENABLED != 0 && FOC_SWEEP_ENABLED != 1
+#error FOC_SWEEP_ENABLED must be 0 or 1
 #endif
 /* Sweep-only displacement abort, independent of the speed guard.
  * 0 skips only displacement from the sweep origin; finite-value checks,

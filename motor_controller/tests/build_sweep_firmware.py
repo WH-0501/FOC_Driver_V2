@@ -1,7 +1,8 @@
 """Compile/link the actual Keil target into a separate directory; never flash.
 
 Uses the project's includes, defines, optimization level and SRAM scatter file.
-Requires ARM Compiler 5.06. --disable-sweep verifies complete feature removal.
+Requires ARM Compiler 5.06. --disable-sweep builds servo + motor calibration;
+--enable-sweep builds the isolated sweep image. Neither command flashes hardware.
 """
 from pathlib import Path
 import argparse

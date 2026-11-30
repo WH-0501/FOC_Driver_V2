@@ -74,6 +74,7 @@ void motor_disarm(motor_handle_t *m)
     return;
   }
 
+  motor_runtime(m)->run_enable = MOTOR_RUN_OFF;
   foc_ident_on_disarm(m);
   foc_sweep_on_disarm(m);
   m->out.pwm_enable = 0u;
@@ -87,6 +88,7 @@ void motor_shutdown(motor_handle_t *m)
     return;
   }
 
+  motor_runtime(m)->run_enable = MOTOR_RUN_OFF;
   foc_ident_on_disarm(m);
   foc_sweep_on_disarm(m);
   m->out.pwm_enable = 0u;
@@ -101,42 +103,6 @@ bool motor_is_armed(const motor_handle_t *m)
   }
 
   return motor_driver_is_armed(&s_motor_driver);
-}
-
-/**
- * @brief 同步电机驱动器使能：根据控制模式决定是否使能电机驱动器
- * 
- * @param m: 电机句柄
- * 
- * 1. 如果电机处于故障状态，则不进行同步
- * 2. 如果控制模式需要 PWM 输出，则使能电机驱动器
- * 3. 如果控制模式不需要 PWM 输出，则关闭电机驱动器
- * 
- * @return void
- */
-void motor_sync_arm_with_mode(motor_handle_t *m)
-{
-  if (m == NULL)
-  {
-    return;
-  }
-
-  if (motor_fault_is_latched(m) || (m->fsm == STATE_FAULT))
-  {
-    return;
-  }
-
-  if (control_mode_needs_pwm(m->ctrl_mode))
-  {
-    if (!motor_is_armed(m))
-    {
-      motor_arm(m);
-    }
-  }
-  else if (motor_is_armed(m))
-  {
-    motor_disarm(m);
-  }
 }
 
 /**

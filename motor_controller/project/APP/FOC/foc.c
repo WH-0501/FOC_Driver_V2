@@ -1,5 +1,4 @@
 #include "foc.h"
-#include "identification/foc_identification.h"
 #include "sweep/foc_sweep.h"
 #include "common.h"
 #include "foc_modulation.h"
@@ -261,7 +260,7 @@ static void foc_reject_control_mode(motor_handle_t *m)
   }
 }
 
-static void foc_control_run(motor_handle_t *m, motor_runtime_t *rt, bool outer_loop_skip)
+static void foc_control_run(motor_handle_t *m, motor_runtime_t *rt, bool outer_tick)
 {
 
   if (rt != NULL)
@@ -300,7 +299,7 @@ static void foc_control_run(motor_handle_t *m, motor_runtime_t *rt, bool outer_l
     }
     case CTRL_MODE_SPEED:
     case CTRL_MODE_POSITION:
-      if (outer_loop_skip)
+      if (outer_tick)
       {
         float target_speed = m->ctrl_mode == CTRL_MODE_POSITION
                            ? foc_position_speed_ref(m, m->ref.position_rad)
@@ -317,6 +316,26 @@ static void foc_control_run(motor_handle_t *m, motor_runtime_t *rt, bool outer_l
       break;
   }
 
+}
+
+/* RUNNING backend, called only by the FSM after admission. Keep sweep
+ * selection here so the generic state machine has no sweep dependency. */
+void foc_run_running(motor_handle_t *m, bool outer_tick, uint32_t loop_start_ticks)
+{
+  motor_runtime_t *rt = motor_runtime(m);
+  uint32_t start_ticks;
+  if (rt == NULL) return;
+  start_ticks = rt->profile_cst_outer ? dwt_get_ticks() : 0u;
+#if FOC_SWEEP_ENABLED
+  (void)outer_tick;
+  if (foc_sweep_is_active(m)) foc_sweep_run_isr(m, rt, loop_start_ticks, foc_current);
+  else foc_current(m, rt, 0.0f);
+#else
+  (void)loop_start_ticks;
+  foc_control_run(m, rt, outer_tick);
+#endif
+  if (rt->profile_cst_outer)
+    rt->foc_ctrl_loop_us = dwt_ticks_to_us(dwt_get_ticks() - start_ticks);
 }
 
 void foc_init(motor_handle_t *m, const motor_config_t *config)
@@ -399,7 +418,6 @@ void foc_control_loop(motor_handle_t *m)
 
   bool running_cst = rt != NULL && m->fsm == STATE_RUNNING && m->ctrl_mode == CTRL_MODE_CST;
   bool profile_cst = FOC_PROFILE_CST_OUTER == 1 && running_cst;
-  uint32_t ctrl_ticks = 0u;
 
   /* Reject before sensor I/O/FSM can arm hardware or retain an old vector. */
   if (m->fsm == STATE_RUNNING && !control_mode_needs_pwm(m->ctrl_mode))
@@ -410,13 +428,13 @@ void foc_control_loop(motor_handle_t *m)
 
   /**
    * All outer work uses the same phase. Start immediately when entering RUNNING. 
-   * 外环间隔：FW_FOC_OUTER_LOOP_DIV，outer_loop_skip == 0u 表示外环拍
+   * 外环间隔：FW_FOC_OUTER_LOOP_DIV；计数为零时 outer_tick 为真。
    */
-  bool outer_loop_skip = rt == NULL || rt->outer_loop_skip == 0u ||
+  bool outer_tick = rt == NULL || rt->outer_loop_skip == 0u ||
                     (m->fsm == STATE_RUNNING && rt->fsm_enter_pending);
   if (rt != NULL)
   {
-    rt->outer_loop_skip = outer_loop_skip ? FW_FOC_OUTER_LOOP_DIV - 1u : rt->outer_loop_skip - 1u;
+    rt->outer_loop_skip = outer_tick ? FW_FOC_OUTER_LOOP_DIV - 1u : rt->outer_loop_skip - 1u;
   }
 
   if (profile_cst)
@@ -426,7 +444,7 @@ void foc_control_loop(motor_handle_t *m)
     sense_start_ticks = dwt_get_ticks();
   }
 
-  uint32_t sense_ticks = foc_sense_update_timed(m, profile_cst ? &marks : NULL, outer_loop_skip);
+  uint32_t sense_ticks = foc_sense_update_timed(m, profile_cst ? &marks : NULL, outer_tick);
   if (profile_cst) sense_end_ticks = dwt_get_ticks();
 
   /* 电机轴速度保护(非关节轴速度保护) */
@@ -440,24 +458,8 @@ void foc_control_loop(motor_handle_t *m)
     return;
   }
 
-  foc_fsm_loop(m);
-  if (foc_ident_active(m)) foc_ident_run_isr(m);
-  if (m->fsm == STATE_RUNNING)
-  {
-    uint32_t ctrl_start_ticks = profile_cst ? dwt_get_ticks() : 0u;
-    /* Single optional dispatch gate; normal PID/modulation contain no test hooks. */
-    if (foc_sweep_is_active(m)) foc_sweep_run_isr(m, rt, loop_start_ticks, foc_current);
-    else foc_control_run(m, rt, outer_loop_skip);
-    if (rt != NULL && profile_cst)
-    {
-      ctrl_ticks = dwt_get_ticks() - ctrl_start_ticks;
-      rt->foc_ctrl_loop_us = dwt_ticks_to_us(ctrl_ticks);
-    }
-  }
-  else if (running_cst)
-  {
-    rt->foc_ctrl_loop_us = rt->foc_cur_loop_us = 0u;
-  }
+  if (running_cst) rt->foc_ctrl_loop_us = rt->foc_cur_loop_us = 0u;
+  foc_fsm_loop(m, outer_tick, loop_start_ticks);
 
 publish_timing:
   if (rt != NULL)
@@ -480,7 +482,7 @@ publish_timing:
     {
       /* Reuse the idle CST outer PID channels in the same debug sample. */
       rt->foc_pos_loop_us = FOC_PROFILE_CST_OUTER ? 1u : 0u;
-      rt->foc_vel_loop_us = FOC_PROFILE_CST_OUTER ? dwt_ticks_to_us(loop_ticks - sense_ticks - ctrl_ticks) : 0u;
+      rt->foc_vel_loop_us = FOC_PROFILE_CST_OUTER ? dwt_ticks_to_us(loop_ticks - sense_ticks) : 0u;
     }
   }
 }

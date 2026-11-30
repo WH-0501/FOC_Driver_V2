@@ -1,11 +1,15 @@
 #ifndef C06_MOTOR_STUB_H
 #define C06_MOTOR_STUB_H
 #include "datatypes.h"
+/* Foreground wake-up transaction; only READY permits RUNNING ISR output. */
+enum { MOTOR_RUN_OFF, MOTOR_RUN_WAKING, MOTOR_RUN_READY };
+
 typedef struct {
   float current_soft_speed_rad_s,current_iq_limited;
   bool current_speed_limited,shaft_hard_overspeed_enabled;
   uint8_t outer_loop_skip;  /* Remaining inner ticks before the next outer update. */
-  uint8_t fsm_enter_pending;
+  uint8_t fsm_enter_pending, fsm_active_state;
+  volatile uint8_t run_enable;
   bool electrical_align_done;
   float open_loop_elec_angle_rad,open_loop_omega,open_loop_uq,open_loop_iq;
   uint32_t foc_pos_loop_us, foc_vel_loop_us, foc_cur_loop_us, foc_ctrl_loop_us, foc_control_loop_us;
@@ -20,5 +24,4 @@ bool motor_is_armed(const motor_handle_t *m);
 void motor_arm(motor_handle_t *m);
 void motor_disarm(motor_handle_t *m);
 void motor_shutdown(motor_handle_t *m);
-void motor_sync_arm_with_mode(motor_handle_t *m);
 #endif

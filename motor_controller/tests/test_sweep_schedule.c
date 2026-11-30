@@ -13,13 +13,14 @@ static bool (*s_send)(const comm_frame_t *);
 static uint8_t s_tx_cnt,s_tx_buf[64],s_reply_count,s_debug_mask;
 static uint16_t s_report_clock,s_node_id=1;
 static uint32_t s_report_elapsed,s_report_interval_us=1000;
-static void *s_motor;
+typedef void motor_handle_t;
+static motor_handle_t *s_motor;
 static bool active,record=true,ready=true;
 static unsigned queued;
 static uint32_t now,reports,debug,polls,flushes,wire;
 static bool is_ready(void *ctx,bool bulk){(void)ctx;(void)bulk;return ready;}
 static bool send_frame(const comm_frame_t *f){assert(f->len<=64 && f->bulk);++wire;return true;}
-static bool foc_sweep_is_active(void *m){(void)m;return active;}
+static bool foc_sweep_is_active(const motor_handle_t *m){(void)m;return active;}
 static bool sweep_record_enabled(void){return record;}
 static uint32_t board_time_us(void){return now;}
 static void can_fd_iap_poll(void){}

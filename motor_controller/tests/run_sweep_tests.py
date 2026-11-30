@@ -9,6 +9,7 @@ p = argparse.ArgumentParser()
 p.add_argument('--build-dir', type=Path, required=True)
 p.add_argument('--cc', default='C:/Qt/Tools/mingw1310_64/bin/gcc.exe')
 p.add_argument('--msvc', action='store_true', help='Use MSVC when Windows blocks MinGW executables')
+p.add_argument('--only', choices=['schedule'], help='Run the foreground scheduling regression independently')
 a = p.parse_args()
 root = Path(__file__).resolve().parents[1]
 tests = root / 'tests'
@@ -21,7 +22,7 @@ env['PATH'] = str(Path(a.cc).parent) + os.pathsep + env['PATH']
 
 def function(src, name, keep_directives=False):
     if not keep_directives: src = re.sub(r'^#.*\n', '', src, flags=re.M)
-    match = re.search(r'^(?:static )?(?:void|float|bool|uint8_t|can_data_length_type|error_status) ' + name + r'\([^;]*?\)\s*\{', src, re.M)
+    match = re.search(r'^(?:static )?(?:inline )?(?:void|float|bool|uint8_t|uint32_t|can_data_length_type|error_status) ' + name + r'\([^;]*?\)\s*\{', src, re.M)
     assert match, name
     start = match.start()
     end = src.index('{', start) + 1
@@ -48,7 +49,9 @@ assert 'cmd <= SWEEP_CMD_RESULT && frame->id != s_node_id' in protocol
 assert 'foc_sweep_check_voltage' not in foc and 'foc_sweep_inject' not in foc
 assert 'if (foc_sweep_is_active(m)) foc_sweep_run_isr' in foc
 
-schedule = function((app/'comm/comm.c').read_text(encoding='utf-8'), 'comm_tx_ready')
+schedule = function((sweep/'sweep_protocol.h').read_text(encoding='utf-8'), 'sweep_protocol_report_interval')
+schedule += ''.join(function((sweep/'sweep_protocol.c').read_text(encoding='utf-8'), name) for name in ('sweep_protocol_recording', 'sweep_protocol_poll'))
+schedule += function((app/'comm/comm.c').read_text(encoding='utf-8'), 'comm_tx_ready')
 schedule += function(protocol, 'can_fd_custom_send_frame')
 schedule += function(protocol, 'can_fd_custom_poll', keep_directives=True)
 (work/'schedule_protocol.inc').write_text(schedule, encoding='utf-8')
@@ -74,6 +77,7 @@ for name, sources in (
     ('disabled', [tests/'test_sweep_disabled.c', sweep/'sweep_protocol.c']),
 ):
     exe = work / (name + '.exe')
+    if a.only and name != a.only: continue
     defines = ['FOC_SWEEP_ENABLED=0' if name == 'disabled' else 'FOC_SWEEP_ENABLED=1']
     cmd = [a.cc, *['-D'+d for d in defines], '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-unused-function',
            *['-I'+str(i) for i in includes], *[str(s) for s in sources], '-lm', '-o', str(exe)]

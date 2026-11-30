@@ -7,6 +7,9 @@
 #include "error_types.h"
 #include "gate/gate_driver.h"
 
+/* Foreground wake-up transaction; only READY permits RUNNING ISR output. */
+enum { MOTOR_RUN_OFF, MOTOR_RUN_WAKING, MOTOR_RUN_READY };
+
 typedef struct
 {
   uint32_t offset_sum[3];
@@ -24,7 +27,8 @@ typedef struct
   float open_loop_elec_angle_rad;  ///< 开环合成电角 [rad]（逆 Park 用，须与 theta_elec_rad 同步）
 
   uint8_t outer_loop_skip;      ///< 外环跳过计数，用于控制外环周期
-  uint8_t fsm_enter_pending;    ///< FSM 进入等待标志
+  uint8_t fsm_enter_pending;   ///< FSM 请求待执行（含同一拍内退出再进入）
+  uint8_t fsm_active_state;    ///< FSM 已执行进入动作的状态
   bool electrical_align_done;   ///< 电气对齐完成标志
   float align_theta_before_rad; ///< 对齐前电角（调试用）
   float align_theta_after_rad;  ///< 对齐锁定后电角（调试用，应≈align_angle）
@@ -34,6 +38,7 @@ typedef struct
   bool align_direction_flipped; ///< 是否翻转了 param.direction
   bool align_ok;                ///< 对齐+极性校验是否通过
   bool align_engaged;           ///< 转子是否吸合到位
+  volatile uint8_t run_enable;   /* Cancelled by every hardware disarm/shutdown. */
 
   /* Normal running CST diagnostic: current_sense = ADC; encoder_update = shaft SPI;
    * pos_loop = positions/publication excluding SPI; vel_loop = speed service;
@@ -61,7 +66,6 @@ void motor_arm(motor_handle_t *m);
 void motor_disarm(motor_handle_t *m);
 void motor_shutdown(motor_handle_t *m);
 bool motor_is_armed(const motor_handle_t *m);
-void motor_sync_arm_with_mode(motor_handle_t *m);
 void motor_enter_dc_cal_hw(motor_handle_t *m);
 error_t motor_apply_pwm(motor_handle_t *m, const motor_actuation_t *actuation, float max_duty);
 

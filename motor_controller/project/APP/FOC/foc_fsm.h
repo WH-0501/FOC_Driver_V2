@@ -2,17 +2,24 @@
 #define __FOC_FSM_H__
 
 #include "datatypes.h"
+#include "identification/ident_engine.h"
 
 void foc_fsm_init(motor_handle_t *m);
+/* Pure request setter: does not execute exit/entry, PWM or identification. */
 void foc_fsm_next_state(motor_handle_t *m, fsm_state_t next_state);
-void foc_fsm_loop(motor_handle_t *m);
+/* Control ISR only, once per sampled tick. Never call from foreground commands. */
+void foc_fsm_loop(motor_handle_t *m, bool outer_tick, uint32_t loop_start_ticks);
+
+/* Foreground commissioning commands; ISR execution belongs to calibration states. */
+error_t foc_fsm_start_identification(motor_handle_t *m, ident_mode_t mode, const ident_config_t *cfg);
+void foc_fsm_stop_identification(motor_handle_t *m);
 
 fsm_state_t foc_fsm_get_state(const motor_handle_t *m);
 
-/** 从 IDLE 请求进入运行（enable）；已完成上电标定则直达 RUNNING */
-void foc_fsm_request_running(motor_handle_t *m);
+/* Foreground enable: validate, wake with IRQs enabled, commit ISR permission. */
+error_t foc_fsm_request_running(motor_handle_t *m);
 
-/** 从 IDLE 进入指定标定状态（ENCODER_CALIBRATION … ANTICOGGING） */
+/** 前台请求；Rs/Ls、磁链先准备辨识后进入对应状态，禁止从 ISR 调用。 */
 void foc_fsm_request_calibration(motor_handle_t *m, fsm_state_t entry_state);
 
 /** 是否处于标定 FSM 段 */

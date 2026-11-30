@@ -7,6 +7,17 @@
 #include "common.h"
 #include "sweep_record.h"
 #include <string.h>
+bool sweep_protocol_recording(const motor_handle_t *m)
+{
+  return foc_sweep_is_active(m) && sweep_record_enabled();
+}
+void sweep_protocol_poll(uint32_t node,
+    bool (*send)(uint32_t, uint8_t, const uint8_t *, uint8_t))
+{
+  unsigned budget;
+  /* Bounded FIFO fill; stop on empty/backpressure and return to protection. */
+  for (budget=0; budget<3u && sweep_record_poll(node, send); ++budget) {}
+}
 /* Wire v1 retained for the existing MotorTune device-sweep UI. Big-endian. */
 static uint16_t read16(const uint8_t *p) { return (uint16_t)(((uint16_t)p[0] << 8) | p[1]); }
 static void write16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }

@@ -2,6 +2,7 @@
 #pragma Ospace
 #endif
 #include "ident_protocol.h"
+#include "foc_fsm.h"
 #include <string.h>
 static uint16_t read16(const uint8_t *p) { return (uint16_t)((uint16_t)p[0]*256u+p[1]); }
 static void write32(uint8_t *p, uint32_t v) {
@@ -18,15 +19,19 @@ bool ident_protocol_handle(motor_handle_t *m, uint8_t cmd, const uint8_t *p, uin
   if (!p || len < 1 || p[0] != 1) err = ERR_PARAM;
   else if (cmd == IDENT_CMD_CONTROL) {
     if (len < 2) err = ERR_PARAM;
-    else if (p[1] == 0) foc_ident_stop(m);
-    else if (p[1] > IDENT_ALL || len < 16) err = ERR_PARAM;
+    else if (p[1] == 0) foc_fsm_stop_identification(m);
+    else if (p[1] > IDENT_ALL) err = ERR_PARAM;
+    /* Simple command path: board defaults; the existing 16-byte host form
+     * remains available when commissioning needs explicit limits. */
+    else if (len == 2) err = foc_fsm_start_identification(m, (ident_mode_t)p[1], NULL);
+    else if (len < 16) err = ERR_PARAM;
     else {
       ident_config_t c;
       c.current_a = read16(p+2)*0.001f; c.voltage_v = read16(p+4)*0.001f;
       c.injection_v = read16(p+6)*0.001f; c.injection_hz = (float)read16(p+8);
       c.speed_rad_s = read16(p+10)*0.01f; c.current_trip_a = read16(p+12)*0.001f;
       c.speed_trip_rad_s = read16(p+14)*0.01f;
-      err = foc_ident_start(m, (ident_mode_t)p[1], &c);
+      err = foc_fsm_start_identification(m, (ident_mode_t)p[1], &c);
     }
   } else if (cmd == IDENT_CMD_APPLY) err = foc_ident_apply(m);
   foc_ident_status(&s);

@@ -129,7 +129,7 @@ error_t mc_set_ctrl_mode(control_mode_t mode)
   }
   if (motor_fault_is_latched(m) || m->fsm == STATE_FAULT) { return ERR_FAULT_LATCHED; }
   if (foc_fsm_is_calibrating(m->fsm)) { return ERR_CALIBRATING; }
-  /* STATE_RUNNING also covers the interval before hardware arm on the ISR. */
+  /* STATE_RUNNING also reserves foreground driver wake-up. */
   if (m->fsm != STATE_IDLE || motor_is_armed(m)) { return ERR_STATE; }
 
   (void)foc_pid_clear(&m->id_pid);
@@ -142,40 +142,7 @@ error_t mc_set_ctrl_mode(control_mode_t mode)
 
 error_t mc_enable(void)
 {
-  motor_handle_t *m = motor_get_handler();
-
-  if (motor_fault_is_latched(m) || (m->fsm == STATE_FAULT))
-  {
-    return ERR_FAULT_LATCHED;
-  }
-
-  if (!m->current_offset_cal_done)
-  {
-    return ERR_OFFSET_CAL;
-  }
-
-  if (!control_mode_needs_pwm(m->ctrl_mode))
-  {
-    return ERR_CTRL_MODE;
-  }
-
-  if (m->fsm == STATE_RUNNING)
-  {
-    return ERR_NONE;
-  }
-
-  if (foc_fsm_is_calibrating(m->fsm))
-  {
-    return ERR_CALIBRATING;
-  }
-
-  if (m->fsm != STATE_IDLE)
-  {
-    return ERR_STATE;
-  }
-
-  foc_fsm_request_running(m);
-  return (m->fsm == STATE_RUNNING) ? ERR_NONE : ERR_STATE;
+  return foc_fsm_request_running(motor_get_handler());
 }
 
 static mc_calibration_type_t mc_fsm_state_to_cal_type(fsm_state_t state)
@@ -201,6 +168,10 @@ error_t mc_start_calibration(mc_calibration_type_t type)
 {
   motor_handle_t *m = motor_get_handler();
 
+  if (type == MC_CAL_SEQUENCE || type == MC_CAL_RSLS || type == MC_CAL_FLUX)
+    return foc_fsm_start_identification(m, type == MC_CAL_SEQUENCE ? IDENT_ALL :
+                          type == MC_CAL_RSLS ? IDENT_RSLS : IDENT_FLUX, NULL);
+
   if (motor_fault_is_latched(m) || (m->fsm == STATE_FAULT))
   {
     return ERR_FAULT_LATCHED;
@@ -212,9 +183,7 @@ error_t mc_start_calibration(mc_calibration_type_t type)
   }
 
   if (mc_kth71_cal_active()) return ERR_CALIBRATING;
-  if (type == MC_CAL_RSLS || type == MC_CAL_FLUX)
-    return foc_ident_start(m, type == MC_CAL_RSLS ? IDENT_RSLS : IDENT_FLUX, NULL);
-  if (type == MC_CAL_SEQUENCE || type == MC_CAL_ENCODER || type == MC_CAL_ANTICOGGING)
+  if (type == MC_CAL_ENCODER || type == MC_CAL_ANTICOGGING)
     return ERR_NOT_IMPL;
   if (type == MC_CAL_ELECTRICAL_ALIGN) return mc_align_electrical(CAL_ELEC_ALIGN_METHOD_DEFAULT);
   return ERR_CAL_TYPE;
@@ -223,18 +192,15 @@ error_t mc_start_calibration(mc_calibration_type_t type)
 void mc_stop_calibration(void)
 {
   motor_handle_t *m = motor_get_handler();
-  foc_ident_stop(m);
-  if (foc_fsm_is_calibrating(m->fsm)) motor_disarm(m);
-
+  foc_fsm_stop_identification(m);
   if (!foc_fsm_is_calibrating(m->fsm))
   {
     return;
   }
 
-  if (m->fsm != STATE_FAULT)
-  {
-    foc_fsm_next_state(m, STATE_IDLE);
-  }
+  /* Remaining non-identification calibrations use the existing stop path. */
+  motor_disarm(m);
+  foc_fsm_next_state(m, motor_fault_is_latched(m) ? STATE_FAULT : STATE_IDLE);
 }
 
 bool mc_is_calibrating(void)
@@ -250,6 +216,7 @@ mc_calibration_type_t mc_get_calibration_type(void)
 error_t mc_disable(void)
 {
   motor_handle_t *m = motor_get_handler();
+  uint32_t irq;
 
   if (s_kth71_cal.phase != MC_KTH71_CAL_PHASE_IDLE)
   {
@@ -260,20 +227,11 @@ error_t mc_disable(void)
     mc_kth71_cal_reset();
   }
 
-  if (foc_fsm_is_calibrating(m->fsm))
-  {
-    mc_stop_calibration();
-    return ERR_NONE;
-  }
-
-  if ((m->fsm != STATE_FAULT) || !motor_fault_is_latched(m))
-  {
-    foc_fsm_next_state(m, STATE_IDLE);
-    foc_fsm_loop(m);
-  }
-
+  /* Stop immediately; lifecycle entry and all control execution stay in ISR. */
+  irq = __get_PRIMASK(); __disable_irq();
   motor_disarm(m);
-  m->out.pwm_enable = 0u;
+  foc_fsm_next_state(m, motor_fault_is_latched(m) ? STATE_FAULT : STATE_IDLE);
+  __set_PRIMASK(irq);
   return ERR_NONE;
 }
 
@@ -291,7 +249,7 @@ bool mc_is_enabled(void)
 {
   motor_handle_t *m = motor_get_handler();
 
-  return (m->fsm == STATE_RUNNING) && motor_is_armed(m);
+  return (m->fsm == STATE_RUNNING) && motor_runtime(m)->run_enable == MOTOR_RUN_READY && motor_is_armed(m);
 }
 
 control_mode_t mc_get_ctrl_mode(void)

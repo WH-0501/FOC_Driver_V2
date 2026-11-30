@@ -4,7 +4,6 @@
 #include "datatypes.h"
 #include "motor_config.h"
 #include "FOC/foc_calibration.h"
-#include "FOC/identification/foc_identification.h"
 
 /** 从存储加载配置并初始化电机控制器（配置写入 motor_get_handler()->config）。 */
 error_t mc_init(void);
@@ -32,7 +31,7 @@ typedef enum
   MC_CAL_FLUX,
   MC_CAL_ELECTRICAL_ALIGN,
   MC_CAL_ANTICOGGING,
-  MC_CAL_SEQUENCE,
+  MC_CAL_SEQUENCE, /* Electrical parameters only: Rs -> Ld/Lq -> flux. */
 } mc_calibration_type_t;
 
 error_t mc_start_calibration(mc_calibration_type_t type);

@@ -6,14 +6,12 @@
 #include "can_fd_custom.h"
 #include "identification/ident_protocol.h"
 #include "sweep/sweep_protocol.h"
-#if FOC_SWEEP_ENABLED
-#include "sweep/sweep_record.h"
-#endif
 #include "comm.h"
 #include "can_fd_custom_codec.h"
 #include "can_fd_custom_iap.h"
 #include "foc_calibration.h"
 #include "mc_interface.h"
+#include "foc_fsm.h"
 #include "motor.h"
 #include "motor_config.h"
 #include "foc_fault.h"
@@ -1099,7 +1097,7 @@ static void can_fd_custom_on_rx(const comm_frame_t *frame)
   {
     if (cmd >= CAN_FD_CMD_IAP_ENTER)
     {
-      foc_ident_stop(s_motor);
+      foc_fsm_stop_identification(s_motor);
       foc_sweep_stop(s_motor, SWEEP_STOP);
       can_fd_iap_on_rx(frame);
     }
@@ -1108,7 +1106,7 @@ static void can_fd_custom_on_rx(const comm_frame_t *frame)
 
   if (cmd >= CAN_FD_CMD_IAP_ENTER)
   {
-    foc_ident_stop(s_motor);
+    foc_fsm_stop_identification(s_motor);
     foc_sweep_stop(s_motor, SWEEP_STOP);
     can_fd_iap_on_rx(frame);
     return;
@@ -1133,14 +1131,7 @@ static void can_fd_custom_on_rx(const comm_frame_t *frame)
 static void can_fd_custom_poll(void)
 {
   uint32_t report_interval;
-#if FOC_SWEEP_ENABLED
-  unsigned budget;
-#endif
-#if FOC_SWEEP_ENABLED
-  bool recording = foc_sweep_is_active(s_motor) && sweep_record_enabled();
-#else
-  const bool recording = false;
-#endif
+  bool recording = sweep_protocol_recording(s_motor);
   uint16_t now = (uint16_t)board_time_us();
   uint16_t delta = (uint16_t)(now - s_report_clock);
   s_report_clock = now;
@@ -1155,15 +1146,11 @@ static void can_fd_custom_poll(void)
 
   /* Debug owns high-rate reporting; retain 5 Hz status for fault/enable supervision. */
   report_interval = s_debug_mask ? 200000u : s_report_interval_us;
-  /* Keep 20 Hz supervision, suspend competing debug streams only while
-   * collecting. No persistent rate/config changes; queued replies stay first. */
-  if (recording && report_interval && report_interval < 50000u) report_interval = 50000u;
+  report_interval = sweep_protocol_report_interval(report_interval, recording);
   if (report_interval == 0u)
   {
     if (!recording) can_fd_debug_poll();
-#if FOC_SWEEP_ENABLED
-    for (budget=0; budget<3u && sweep_record_poll(s_node_id, can_fd_custom_send_frame); ++budget) {}
-#endif
+    sweep_protocol_poll(s_node_id, can_fd_custom_send_frame);
     return;
   }
 
@@ -1173,10 +1160,7 @@ static void can_fd_custom_poll(void)
     can_fd_custom_period_report();
   }
   if (!recording) can_fd_debug_poll();
-#if FOC_SWEEP_ENABLED
-  /* Bounded FIFO fill; always return to protection/command polling. */
-  for (budget=0; budget<3u && sweep_record_poll(s_node_id, can_fd_custom_send_frame); ++budget) {}
-#endif
+  sweep_protocol_poll(s_node_id, can_fd_custom_send_frame);
 }
 
 static void can_fd_custom_bind_transport(bool (*send_fn)(const comm_frame_t *frame))
