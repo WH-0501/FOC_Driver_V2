@@ -2,6 +2,7 @@
 #define __FOC_FSM_H__
 
 #include "datatypes.h"
+#include "foc_calibration.h"
 #include "identification/ident_engine.h"
 
 void foc_fsm_init(motor_handle_t *m);
@@ -13,6 +14,9 @@ void foc_fsm_loop(motor_handle_t *m, bool outer_tick, uint32_t loop_start_ticks)
 /* Foreground commissioning commands; ISR execution belongs to calibration states. */
 error_t foc_fsm_start_identification(motor_handle_t *m, ident_mode_t mode, const ident_config_t *cfg);
 void foc_fsm_stop_identification(motor_handle_t *m);
+error_t foc_fsm_start_alignment(motor_handle_t *m, cal_elec_align_method_t method);
+
+error_t foc_fsm_start_verification(motor_handle_t *m);
 
 fsm_state_t foc_fsm_get_state(const motor_handle_t *m);
 

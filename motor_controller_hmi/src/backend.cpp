@@ -38,6 +38,7 @@ class DemoBackend final : public CanBackend {
     QMap<int, QByteArray> parameters;
     int iapState = 0;
     bool aligned = false;
+    int alignmentMethod = 0;
     int softRpm = 54;
     int debugMask = 0, debugHz = 100;
     double nextDebug = 0;
@@ -244,11 +245,13 @@ class DemoBackend final : public CanBackend {
             qToBigEndian<quint16>(16384, result.data() + 12);
             result[14] = aligned ? 1 : 0;
         } else if (cmd == 0xab) {
-            aligned = true;
+            const bool query = !p.isEmpty() && quint8(p[0]) == 0xff;
+            if (!query) {aligned = true; alignmentMethod = p.isEmpty() ? 0 : quint8(p[0]);}
             result = QByteArray(14, 0);
-            result[1] = p[0];
+            result[0] = aligned ? 0 : 3;
+            result[1] = char(alignmentMethod);
             result[2] = 1;
-            result[3] = 8;
+            result[3] = aligned ? 13 : 0;
         } else if (cmd == 0x4c) {
             node = u16(p, 0);
             result = be16(int(node));

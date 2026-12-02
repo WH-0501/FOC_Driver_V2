@@ -23,15 +23,17 @@ class AlignmentVerifyDialog(QDialog):
         self.setWindowModality(Qt.WindowModal)
         self.resize(880, 760)
         layout = QVBoxLayout(self)
-        hint = QLabel("纯 Ud 正反扫一圈电角，约 8 秒；只验证，不修改方向或零偏。\n"
-                      "会带动电机轴运动。运行期间等待固件自动失能；本窗口不提供软件急停。")
+        hint = QLabel("纯 Ud 正反扫一圈电角，约 13 秒；只验证，不修改方向或零偏。\n"
+                      "会带动电机轴运动。可随时发送停止并失能，等待固件返回结束结果。")
         hint.setWordWrap(True)
         layout.addWidget(hint)
         row = QHBoxLayout()
         self.start_btn = QPushButton("开始验证当前对齐")
+        self.stop_btn = QPushButton("停止并失能")
+        self.stop_btn.setEnabled(False)
         self.export_btn = QPushButton("导出 CSV")
         self.export_btn.setEnabled(False)
-        row.addWidget(self.start_btn); row.addWidget(self.export_btn); row.addStretch()
+        row.addWidget(self.start_btn); row.addWidget(self.stop_btn); row.addWidget(self.export_btn); row.addStretch()
         layout.addLayout(row)
         self.status = QLabel("尚未验证 · 需支持 0xB1/0xB2 的固件与 CAN-FD")
         self.status.setWordWrap(True)
@@ -54,6 +56,7 @@ class AlignmentVerifyDialog(QDialog):
         self.error_plot.setXLink(self.angle_plot)
         self.mechanical_plot.setXLink(self.angle_plot)
         self.start_btn.clicked.connect(self.start)
+        self.stop_btn.clicked.connect(self.stop)
         self.export_btn.clicked.connect(self.export_csv)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
@@ -76,6 +79,7 @@ class AlignmentVerifyDialog(QDialog):
         self.run = VerificationRun(session)
         self.busy = True
         self.start_btn.setEnabled(False)
+        self.stop_btn.setEnabled(True)
         self.export_btn.setEnabled(False)
         self.started = self.last_rx = time.monotonic()
         self.status.setText("等待固件验证数据…")
@@ -83,6 +87,12 @@ class AlignmentVerifyDialog(QDialog):
         for curve in self._curves(): curve.clear()
         if not self.client.verify_electrical(self.motor_id, session):
             self._end("发送失败；检查连接与 CAN-FD 模式，未获得验证结果。")
+
+    def stop(self):
+        if self.client.set_enable(self.motor_id, False):
+            self.status.setText("已发送停止并失能，等待固件结束结果…")
+        else:
+            self.status.setText("停止发送失败，请检查连接；尚未确认电机停止。")
 
     def _curves(self):
         return (self.target_curve, self.measured_curve, self.error_curve,
@@ -118,6 +128,7 @@ class AlignmentVerifyDialog(QDialog):
     def _end(self, message):
         self.busy = False
         self.start_btn.setEnabled(True)
+        self.stop_btn.setEnabled(True)  # Keep stop available after an unknown timeout.
         self.export_btn.setEnabled(bool(self.run and self.run.samples))
         self.status.setText(message)
         self.dirty = True

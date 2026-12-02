@@ -11,7 +11,7 @@
 
 /** 各平台 RX 池编译期上限（静态分配数组大小）。 */
 #ifndef COMM_RX_QUEUE_DEPTH_MAX
-#define COMM_RX_QUEUE_DEPTH_MAX 64u
+#define COMM_RX_QUEUE_DEPTH_MAX 32u
 #endif
 
 #if COMM_RX_QUEUE_DEPTH_DEFAULT > COMM_RX_QUEUE_DEPTH_MAX

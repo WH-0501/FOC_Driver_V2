@@ -6,11 +6,12 @@
 #include <cmath>
 #include <mutex>
 using namespace mt;
-enum class Scenario { NoResult, AcceptedButEnabled, HoldEnable, NoTelemetry, Occupied, LateLimits, IapReject };
+enum class Scenario { NoResult, AcceptedButEnabled, HoldEnable, NoTelemetry, Occupied, LateLimits, IapReject, Alignment };
 struct ScriptState {
     Scenario scenario = Scenario::NoResult;
     std::atomic<int> sentEnable{0}, sentDisable{0};
     std::atomic<int> sentLimits{0}, sentIapData{0}, sentIapReset{0};
+    std::atomic<int> sentAlign{0};
 };
 class ScriptBackend final : public CanBackend {
     std::shared_ptr<ScriptState> state_;
@@ -30,11 +31,17 @@ class ScriptBackend final : public CanBackend {
             throw std::runtime_error("设备已被其他进程占用（模拟）");
         version_ = c.version;
         enabled_ = state_->scenario != Scenario::HoldEnable && state_->scenario != Scenario::IapReject;
+        if (state_->scenario == Scenario::Alignment) enabled_ = false;
         clock_.start();
     }
     void close() override {}
     void send(const Frame &f) override {
         int cmd = quint8(f.bytes[1]);
+        if (state_->scenario == Scenario::Alignment && cmd == 0xab) {
+            ++state_->sentAlign;
+            replies_.push_back({1, pack(seq_++,0x7e,f.bytes.left(2)),0});
+            return; // dispatch ACK, with no operation result yet
+        }
         if (state_->scenario == Scenario::IapReject) {
             if (cmd == 0xfa) ++state_->sentIapData;
             if (cmd == 0xff) ++state_->sentIapReset;
@@ -67,6 +74,10 @@ class ScriptBackend final : public CanBackend {
             ++state_->sentEnable;
         else
             ++state_->sentDisable;
+        if (state_->scenario == Scenario::Alignment && !requested) {
+            QByteArray result(14,0);result[0]=26;
+            replies_.push_back({1,pack(seq_++,0xab,result),0});
+        }
         if (state_->scenario == Scenario::NoResult) {
             enabled_ = requested;
             // Replay the screenshot's delayed *previous command* result/ACK.
@@ -118,6 +129,23 @@ class SessionStateTests : public QObject {
         return {};
     }
   private slots:
+    void alignmentAckIsNotResultAndDuplicateCannotRestart() {
+        auto state=std::make_shared<ScriptState>();state->scenario=Scenario::Alignment;
+        Session s(nullptr,factory(state));
+        QSignalSpy replies(&s,&Session::replied),failures(&s,&Session::commandFailed);
+        s.open({});QTRY_VERIFY(s.telemetryFresh(1));
+        auto first=s.command(1,0xab,QByteArray(1,0));
+        QTRY_COMPARE(state->sentAlign.load(),1);
+        QTest::qWait(100);QVERIFY(result(replies,first).isEmpty());
+        auto duplicate=s.command(1,0xab,QByteArray(1,0));
+        QTRY_VERIFY(!failures.empty());QCOMPARE(failures[0][0].toULongLong(),duplicate);
+        QCOMPARE(state->sentAlign.load(),1);
+        s.command(1,0x40,QByteArray(1,0));
+        QTRY_VERIFY(!result(replies,first).isEmpty());
+        QVERIFY(!result(replies,first)["ok"].toBool());
+        QTest::qWait(100);QCOMPARE(state->sentAlign.load(),1);
+        s.shutdown();QVERIFY(s.wait(3000));
+    }
     void oversizedDeviceReplyStopsUpgrade() {
         auto state = std::make_shared<ScriptState>();
         state->scenario = Scenario::IapReject;

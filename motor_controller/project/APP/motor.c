@@ -1,4 +1,5 @@
 #include "motor.h"
+#include "foc_calibration.h"
 #include "identification/foc_identification.h"
 #include "sweep/foc_sweep.h"
 #include "control_mode.h"
@@ -79,6 +80,7 @@ void motor_disarm(motor_handle_t *m)
   foc_sweep_on_disarm(m);
   m->out.pwm_enable = 0u;
   motor_driver_disarm(&s_motor_driver);
+  cal_alignment_on_disarm(m);
 }
 
 void motor_shutdown(motor_handle_t *m)
@@ -93,6 +95,7 @@ void motor_shutdown(motor_handle_t *m)
   foc_sweep_on_disarm(m);
   m->out.pwm_enable = 0u;
   motor_driver_shutdown(&s_motor_driver);
+  cal_alignment_on_disarm(m);
 }
 
 bool motor_is_armed(const motor_handle_t *m)

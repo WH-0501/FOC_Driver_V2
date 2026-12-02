@@ -9,7 +9,8 @@
 #include <string.h>
 
 #define MOTOR_CONFIG_BLOB_MAGIC   (0x4D434647u) /* 'MCFG' */
-#define MOTOR_CONFIG_BLOB_VERSION (3u)
+#define MOTOR_CONFIG_BLOB_VERSION (4u)
+#define MOTOR_CONFIG_COMMIT (0x43464734u)
 #define MOTOR_CONFIG_BLOB_VERSION_V2 (2u)
 #define MOTOR_CONFIG_BLOB_VERSION_V1 (1u)
 #define MOTOR_CONFIG_V1_PAYLOAD_LEN ((uint16_t)offsetof(motor_config_t, mit))
@@ -26,6 +27,8 @@ typedef struct
 {
   motor_config_blob_header_t header;
   uint8_t payload[sizeof(motor_config_t)];
+  uint32_t generation;
+  uint32_t commit;
 } motor_config_blob_t;
 
 static const motor_config_storage_ops_t *s_storage_ops[MOTOR_CONFIG_MAX_STORAGE_BACKENDS];
@@ -46,70 +49,69 @@ static uint32_t motor_config_checksum32(const uint8_t *data, uint32_t len)
   return hash;
 }
 
+/* Validate lengths before touching payload bytes. V1--V3 retain their original
+ * payload-only checksum; V4 also protects version, length and generation. */
+static uint32_t record_checksum(const uint8_t *buf, uint32_t payload_len, bool v4)
+{
+  uint32_t h = motor_config_checksum32(buf + 12u, payload_len);
+  if (v4) {
+    unsigned i;
+    for (i = 0; i < 8u; ++i) { h ^= buf[i]; h *= 16777619u; }
+    for (i = 12u + payload_len; i < 16u + payload_len; ++i) { h ^= buf[i]; h *= 16777619u; }
+  }
+  return h;
+}
+bool motor_config_record_info(const uint8_t *buf, uint32_t len, uint32_t *generation)
+{
+  motor_config_blob_header_t h;
+  uint32_t seq = 0, commit;
+  if (!buf || len < sizeof(h)) return false;
+  memcpy(&h, buf, sizeof(h));
+  if (h.magic != MOTOR_CONFIG_BLOB_MAGIC || h.payload_len > sizeof(motor_config_t) ||
+      h.payload_len > len - sizeof(h)) return false;
+  if (h.version == MOTOR_CONFIG_BLOB_VERSION_V1) {
+    if (h.payload_len != MOTOR_CONFIG_V1_PAYLOAD_LEN) return false;
+  } else if (h.version >= 2u && h.version <= MOTOR_CONFIG_BLOB_VERSION) {
+    if (h.payload_len != sizeof(motor_config_t)) return false;
+  } else return false;
+  if (h.version == MOTOR_CONFIG_BLOB_VERSION) {
+    if (len < MOTOR_CONFIG_RECORD_SIZE) return false;
+    memcpy(&seq, buf + 12u + h.payload_len, 4u);
+    memcpy(&commit, buf + 16u + h.payload_len, 4u);
+    if (commit != MOTOR_CONFIG_COMMIT) return false;
+  }
+  if (h.checksum != record_checksum(buf, h.payload_len, h.version == MOTOR_CONFIG_BLOB_VERSION)) return false;
+  if (generation) *generation = seq;
+  return true;
+}
+void motor_config_record_seal(uint8_t *buf, uint32_t generation)
+{
+  uint32_t checksum, commit = MOTOR_CONFIG_COMMIT;
+  memcpy(buf + 12u + sizeof(motor_config_t), &generation, 4u);
+  memcpy(buf + 16u + sizeof(motor_config_t), &commit, 4u);
+  checksum = record_checksum(buf, sizeof(motor_config_t), true);
+  memcpy(buf + 8u, &checksum, 4u);
+}
 static void motor_config_blob_build(motor_config_blob_t *blob, const motor_config_t *config)
 {
-  if ((blob == NULL) || (config == NULL))
-  {
-    return;
-  }
-
   memset(blob, 0, sizeof(*blob));
   blob->header.magic = MOTOR_CONFIG_BLOB_MAGIC;
   blob->header.version = MOTOR_CONFIG_BLOB_VERSION;
-  blob->header.payload_len = (uint16_t)sizeof(motor_config_t);
-  memcpy(blob->payload, config, sizeof(motor_config_t));
-  blob->header.checksum = motor_config_checksum32(blob->payload, sizeof(motor_config_t));
+  blob->header.payload_len = sizeof(motor_config_t);
+  memcpy(blob->payload, config, sizeof(*config));
+  motor_config_record_seal((uint8_t *)blob, 0u);
 }
-
 static bool motor_config_blob_parse(const motor_config_blob_t *blob, motor_config_t *config)
 {
-  uint32_t checksum;
-
-  if ((blob == NULL) || (config == NULL))
-  {
-    return false;
+  if (!config || !motor_config_record_info((const uint8_t *)blob, sizeof(*blob), NULL)) return false;
+  if (blob->header.version == MOTOR_CONFIG_BLOB_VERSION_V1) {
+    motor_config_set_defaults(config);
+    memcpy(config, blob->payload, MOTOR_CONFIG_V1_PAYLOAD_LEN);
+  } else memcpy(config, blob->payload, sizeof(*config));
+  if (blob->header.version == MOTOR_CONFIG_BLOB_VERSION_V2) {
+    config->pid.id.ki /= FOC_PID_CUR_KI_SCALE;
+    config->pid.iq.ki /= FOC_PID_CUR_KI_SCALE;
   }
-
-  if (blob->header.magic != MOTOR_CONFIG_BLOB_MAGIC)
-  {
-    return false;
-  }
-
-  checksum = motor_config_checksum32(blob->payload, (uint32_t)blob->header.payload_len);
-  if (checksum != blob->header.checksum)
-  {
-    return false;
-  }
-
-  if (blob->header.version != MOTOR_CONFIG_BLOB_VERSION)
-  {
-    if ((blob->header.version == MOTOR_CONFIG_BLOB_VERSION_V1) &&
-        (blob->header.payload_len == MOTOR_CONFIG_V1_PAYLOAD_LEN))
-    {
-      memset(config, 0, sizeof(*config));
-      memcpy(config, blob->payload, (size_t)MOTOR_CONFIG_V1_PAYLOAD_LEN);
-      config->mit.stiffness = 0.0f;
-      config->mit.damping = 0.0f;
-      return true;
-    }
-
-    if ((blob->header.version == MOTOR_CONFIG_BLOB_VERSION_V2) &&
-        (blob->header.payload_len == (uint16_t)sizeof(motor_config_t)))
-    {
-      memcpy(config, blob->payload, sizeof(motor_config_t));
-      config->pid.id.ki /= FOC_PID_CUR_KI_SCALE;
-      config->pid.iq.ki /= FOC_PID_CUR_KI_SCALE;
-      return true;
-    }
-
-    return false;
-  }
-  if (blob->header.payload_len != (uint16_t)sizeof(motor_config_t))
-  {
-    return false;
-  }
-
-  memcpy(config, blob->payload, sizeof(motor_config_t));
   return true;
 }
 
@@ -142,76 +144,65 @@ void motor_config_clear_storage(void)
 
 void motor_config_set_defaults(motor_config_t *config)
 {
-  if (config == NULL)
-  {
-    return;
-  }
-
-  memset(config, 0, sizeof(*config));
-
-  config->param.pole_pairs = POLE_PAIRS;
-  config->param.direction = DIR_UNKNOWN;
-  config->param.gear_ratio = GEAR_RATIO;
-  config->param.encoder_counts_per_rev = ENCODER_COUNTS_PER_REV;
-  config->param.theta_elec_offset_rad = THETA_ELEC_OFFSET_RAD;
-  config->param.theta_offset_rad = THETA_OFFSET_RAD;
-
-  config->limits.vbus_nominal = BUS_VOLTAGE;
-  config->limits.vbus_uv_threshold = DEF_UVLO_VOLTAGE;
-  config->limits.vbus_ov_threshold = DEF_OVP_VOLTAGE;
-  config->limits.sw_ocp = DEF_OCP_CURRENT;
-  config->limits.sw_ocp_hold_ms = DEF_SW_OCP_HOLD_MS;
-  config->limits.id_limit = DEF_OCP_CURRENT;
-  config->limits.iq_limit = DEF_OCP_CURRENT;
-  config->limits.vd_limit = BUS_VOLTAGE * ONE_DIV_SQRT_3;
-  config->limits.vq_limit = BUS_VOLTAGE * ONE_DIV_SQRT_3;
-  config->limits.temp_limit = DEF_TEMP_LIMIT;
-
-  config->motion.max_speed_rad_s = MAX_VELOCITY_RAD_S;
-  config->motion.max_accel_rad_s2 = MAX_ACC_RAD_S2;
-  config->motion.max_jerk_rad_s3 = MAX_JERK_RAD_S3;
-
-  config->pid.id.kp = DEF_D_KP;
-  config->pid.id.ki = DEF_D_KI / FOC_PID_CUR_KI_SCALE;
-  config->pid.id.kd = DEF_D_KD;
-  config->pid.id.ramp = DEF_D_RAMP;
-  config->pid.id.limit = config->limits.vd_limit;
-  config->pid.id.d_filter = DEF_D_D_FILTER;
-  config->pid.id.i_limit = config->limits.vd_limit * DEF_I_LIMIT_FACTOR;
-  config->pid.id.anti_windup_gain = DEF_D_ANTI_WINDUP_GAIN;
-
-  config->pid.iq.kp = DEF_Q_KP;
-  config->pid.iq.ki = DEF_Q_KI / FOC_PID_CUR_KI_SCALE;
-  config->pid.iq.kd = DEF_Q_KD;
-  config->pid.iq.ramp = DEF_Q_RAMP;
-  config->pid.iq.limit = config->limits.vq_limit;
-  config->pid.iq.d_filter = DEF_Q_D_FILTER;
-  config->pid.iq.i_limit = config->limits.vq_limit * DEF_I_LIMIT_FACTOR;
-  config->pid.iq.anti_windup_gain = DEF_Q_ANTI_WINDUP_GAIN;
-
-  config->pid.velocity.kp = DEF_VEL_KP;
-  config->pid.velocity.ki = DEF_VEL_KI;
-  config->pid.velocity.kd = DEF_VEL_KD;
-  config->pid.velocity.ramp = DEF_VEL_RAMP;
-  config->pid.velocity.limit = config->limits.iq_limit;
-  config->pid.velocity.d_filter = DEF_VEL_D_FILTER;
-  config->pid.velocity.i_limit = config->pid.velocity.limit * DEF_I_LIMIT_FACTOR;
-
-  config->pid.position.kp = DEF_POS_KP;
-  config->pid.position.ki = DEF_POS_KI;
-  config->pid.position.kd = DEF_POS_KD;
-  config->pid.position.ramp = DEF_POS_RAMP;
-  config->pid.position.limit = config->motion.max_speed_rad_s;
-  config->pid.position.d_filter = DEF_POS_D_FILTER;
-  config->pid.position.i_limit = config->pid.position.limit * DEF_I_LIMIT_FACTOR;
-
-  config->comm.can_id = 0x01u;
-  config->mit.stiffness = 0.0f;
-  config->mit.damping = 0.0f;
-
-  config->temp = DEFAULT_TEMP;
-  config->temp_adc = DEFAULT_TEMP_ADC;
-  config->auto_align_electrical = false;
+  /* One immutable image also zero-initializes unspecified fields/padding. */
+  static const motor_config_t defaults = {
+    .param.pole_pairs = POLE_PAIRS,
+    .param.direction = DIR_UNKNOWN,
+    .param.gear_ratio = GEAR_RATIO,
+    .param.encoder_counts_per_rev = ENCODER_COUNTS_PER_REV,
+    .param.theta_elec_offset_rad = THETA_ELEC_OFFSET_RAD,
+    .param.theta_offset_rad = THETA_OFFSET_RAD,
+    .limits.vbus_nominal = BUS_VOLTAGE,
+    .limits.vbus_uv_threshold = DEF_UVLO_VOLTAGE,
+    .limits.vbus_ov_threshold = DEF_OVP_VOLTAGE,
+    .limits.sw_ocp = DEF_OCP_CURRENT,
+    .limits.sw_ocp_hold_ms = DEF_SW_OCP_HOLD_MS,
+    .limits.id_limit = DEF_OCP_CURRENT,
+    .limits.iq_limit = DEF_OCP_CURRENT,
+    .limits.vd_limit = BUS_VOLTAGE * ONE_DIV_SQRT_3,
+    .limits.vq_limit = BUS_VOLTAGE * ONE_DIV_SQRT_3,
+    .limits.temp_limit = DEF_TEMP_LIMIT,
+    .motion.max_speed_rad_s = MAX_VELOCITY_RAD_S,
+    .motion.max_accel_rad_s2 = MAX_ACC_RAD_S2,
+    .motion.max_jerk_rad_s3 = MAX_JERK_RAD_S3,
+    .pid.id.kp = DEF_D_KP,
+    .pid.id.ki = DEF_D_KI / FOC_PID_CUR_KI_SCALE,
+    .pid.id.kd = DEF_D_KD,
+    .pid.id.ramp = DEF_D_RAMP,
+    .pid.id.limit = (float)(BUS_VOLTAGE * ONE_DIV_SQRT_3),
+    .pid.id.d_filter = DEF_D_D_FILTER,
+    .pid.id.i_limit = (float)(BUS_VOLTAGE * ONE_DIV_SQRT_3) * DEF_I_LIMIT_FACTOR,
+    .pid.id.anti_windup_gain = DEF_D_ANTI_WINDUP_GAIN,
+    .pid.iq.kp = DEF_Q_KP,
+    .pid.iq.ki = DEF_Q_KI / FOC_PID_CUR_KI_SCALE,
+    .pid.iq.kd = DEF_Q_KD,
+    .pid.iq.ramp = DEF_Q_RAMP,
+    .pid.iq.limit = (float)(BUS_VOLTAGE * ONE_DIV_SQRT_3),
+    .pid.iq.d_filter = DEF_Q_D_FILTER,
+    .pid.iq.i_limit = (float)(BUS_VOLTAGE * ONE_DIV_SQRT_3) * DEF_I_LIMIT_FACTOR,
+    .pid.iq.anti_windup_gain = DEF_Q_ANTI_WINDUP_GAIN,
+    .pid.velocity.kp = DEF_VEL_KP,
+    .pid.velocity.ki = DEF_VEL_KI,
+    .pid.velocity.kd = DEF_VEL_KD,
+    .pid.velocity.ramp = DEF_VEL_RAMP,
+    .pid.velocity.limit = (float)(DEF_OCP_CURRENT),
+    .pid.velocity.d_filter = DEF_VEL_D_FILTER,
+    .pid.velocity.i_limit = (float)((float)(DEF_OCP_CURRENT)) * DEF_I_LIMIT_FACTOR,
+    .pid.position.kp = DEF_POS_KP,
+    .pid.position.ki = DEF_POS_KI,
+    .pid.position.kd = DEF_POS_KD,
+    .pid.position.ramp = DEF_POS_RAMP,
+    .pid.position.limit = (float)(MAX_VELOCITY_RAD_S),
+    .pid.position.d_filter = DEF_POS_D_FILTER,
+    .pid.position.i_limit = (float)((float)(MAX_VELOCITY_RAD_S)) * DEF_I_LIMIT_FACTOR,
+    .comm.can_id = 0x01u,
+    .mit.stiffness = 0.0f,
+    .mit.damping = 0.0f,
+    .temp = DEFAULT_TEMP,
+    .temp_adc = DEFAULT_TEMP_ADC,
+    .auto_align_electrical = false,
+  };
+  if (config != NULL) memcpy(config, &defaults, sizeof(*config));
 }
 
 bool motor_config_init(motor_config_t *config)

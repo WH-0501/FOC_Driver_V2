@@ -72,17 +72,20 @@ typedef struct
 
 void cal_elec_align_cfg_default(cal_elec_align_cfg_t *cfg);
 
-/**
- * @brief 电角度零位对齐（默认方案 CAL_ELEC_ALIGN_METHOD_DEFAULT）。
- * @retval 成功 ERR_NONE；失败见 ERR_ALIGIN_* 与 FAULT_ALIGN_FAILED
- */
-error_t cal_elec_align(motor_handle_t *m);
-
-/** @brief 指定方案与参数（cfg 为 NULL 时使用默认参数） */
-error_t cal_elec_align_ex(motor_handle_t *m,
-                          cal_elec_align_method_t method,
-                          const cal_elec_align_cfg_t *cfg);
-
+/* Single motor job. Preparation/begin are foreground-only under the FSM
+ * request lock. The control ISR calls step once after common sensing. */
+typedef struct {
+  error_t error;
+  float theta_rad, offset_rad, probe_a;
+  uint8_t method, flags;
+  int8_t direction;
+} cal_alignment_result_t;
+error_t cal_alignment_prepare(motor_handle_t *m, cal_elec_align_method_t method);
+bool cal_alignment_begin(motor_handle_t *m);
+bool cal_alignment_active(const motor_handle_t *m);
+bool cal_alignment_step(motor_handle_t *m); /* true while running/prepared; false asks FSM to disarm */
+void cal_alignment_on_disarm(motor_handle_t *m);
+bool cal_alignment_result(cal_alignment_result_t *result);
 
 typedef struct {
   uint16_t sequence;
@@ -92,10 +95,15 @@ typedef struct {
   float target_rad, measured_rad, error_rad;
   float mechanical_rad, expected_mechanical_rad;
 } cal_verify_sample_t;
-typedef bool (*cal_verify_report_fn)(const cal_verify_sample_t *sample, void *user);
-/** Bounded (~7.1 s + I/O) pure Ud sweep. Does NOT change or save calibration.
- * Only call from foreground while IDLE and disarmed. Callback false aborts. */
-error_t cal_verify_electrical(motor_handle_t *m, cal_verify_report_fn report,
-                             void *user, uint16_t *samples, float *max_error);
+typedef struct {
+  error_t error;
+  uint16_t samples;
+  float max_error;
+} cal_verify_result_t;
+error_t cal_verification_prepare(motor_handle_t *m);
+/* Foreground consumes the ISR mailbox; terminal result is available after
+ * hardware disarm and the last sample has been consumed. No callbacks in ISR. */
+bool cal_verification_sample(cal_verify_sample_t *sample);
+bool cal_verification_result(cal_verify_result_t *result);
 
-#endif /* __FOC_CALIBRATION_H__ */
+#endif

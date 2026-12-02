@@ -163,16 +163,15 @@ int main(void)
   dwt_init();
 
   motor_cfg_storage_adapter_t motor_cfg_adapter = {
-    .eeprom_read = eeprom_read,
-    .eeprom_write = eeprom_write,
-    .flash_read = flash_read,
-    .flash_erase = flash_erase,
-    .flash_write = flash_write,
+    .eeprom_read = MOTOR_CFG_STORAGE_MODE_DEFAULT == MOTOR_CFG_STORAGE_MODE_FLASH_ONLY ? NULL : eeprom_read,
+    .eeprom_write = MOTOR_CFG_STORAGE_MODE_DEFAULT == MOTOR_CFG_STORAGE_MODE_FLASH_ONLY ? NULL : eeprom_write,
+    .flash_read = MOTOR_CFG_STORAGE_MODE_DEFAULT == MOTOR_CFG_STORAGE_MODE_EEPROM_ONLY ? NULL : flash_read,
+    .flash_erase = MOTOR_CFG_STORAGE_MODE_DEFAULT == MOTOR_CFG_STORAGE_MODE_FLASH_ONLY ? flash_erase : NULL,
+    .flash_write = MOTOR_CFG_STORAGE_MODE_DEFAULT == MOTOR_CFG_STORAGE_MODE_FLASH_ONLY ? flash_write : NULL,
   };
 
   // 0. 注册配置存储后端（支持三种模式，见 motor_config_storage_ops.h）
-  (void)motor_config_register_storage_ops_by_mode(MOTOR_CFG_STORAGE_MODE_DEFAULT,
-                                                   &motor_cfg_adapter);
+  (void)motor_config_register_default_storage_ops(&motor_cfg_adapter);
 
   // 1. 电机控制器初始化（内部从存储加载 config 至 s_motor_handle.config）
   if (mc_init() != ERR_NONE)

@@ -1,0 +1,61 @@
+普通三环 Flash 优化验证 — 2026-12-01
+
+范围：保留现有全部功能，不改变三环、HFI、参数辨识、验证、扫频、
+FSM、协议、编码器 SPI 或参数记录格式。编译选项保持 ARMCC 5.06u7、
+-O2 -Otime 和原散布文件；没有改用 MicroLIB、压缩启动镜像或降低控制频率。
+
+链接结果（Total ROM Size = Code + RO Data + RW Data，含装载到 RAM 的代码）：
+配置                  优化前       优化后       实际减少
+普通三环              47120 B      45972 B       1148 B (2.44%)
+扫频                  52580 B      51428 B       1152 B
+普通版 RW+ZI          10456 B      10448 B          8 B
+扫频版 RW+ZI          11520 B      11512 B          8 B
+Flash 应用区预算 55296 B，普通版剩余 9324 B，扫频版剩余 3868 B。
+普通版 IAP_Init 的 __TIME__ 常量编码比上次构建多 4 B，未计作优化收益。
+两种配置实际相同的代码结构优化收益为 1152 B。
+
+修改内容及对象贡献（普通版，不含链接填充）：
+1. ADC 普通/抢占序列共用采样时间字段更新，序列按寄存器字段定位。
+   保留通道 13/18/25 等保留位置、无效序号行为和非目标寄存器位。
+   at32m412_416_adc.o: 1488 -> 892 B，减少 596 B。
+2. PWM 输出通道初始化共用字段布局；保留原有逐字段 volatile
+   读改写顺序，仍先关闭相应输出、配置模式/极性、最后恢复输出状态。
+   at32m412_416_tmr.o: 1076 -> 908 B，减少 168 B。
+   上述改动只涉及初始化函数，运行期 PWM 更新/采样函数完全不变。
+3. 启动时使用已有默认存储模式接口；默认配置常量折叠后，独立只读
+   后端描述符允许链接器剔除当前 Flash 模式不用的 EEPROM 路径。
+   配置中仍支持三种模式，显式运行时模式接口仍保留在源代码中。
+   main.c 的适配器只引用该配置需要的驱动。
+   storage_ops 850 -> 714 B；当前镜像不再链接 140 B 的 EEPROM 驱动。
+   Flash 双槽、只读出厂回退、版本兼容、校验和提交逻辑不变。
+4. 默认参数用静态 const 镜像复制，替代逐字段运行期赋值。
+   motor_config.o 的 Code+RO+RW: 1268 -> 1156 B，减少 112 B。
+   旧函数生成的 252 B 默认配置与新 ARM 对象中的镜像逐字节一致。
+
+验证结果：
+- 两种配置均全量编译/链接 66 个 ARM 对象；未烧录硬件。
+- 基线源文件哈希与上一轮真实构建相符。
+- ELF 函数指令/重定位对照：只改变 ADC/PWM 初始化辅助函数、main、
+  默认参数函数和默认存储模式注册入口；另有正常构建时间戳变化。
+  三环、FSM、HFI、辨识、扫频、协议和编码器全部函数指令/重定位不变。
+  参数存储选择、交替写入和提交等核心函数机器码不变。
+- 3031040 组 ADC 和 139264 组 PWM 寄存器镜像比较，与改动前厂商代码
+  一致，包含无效通道/序号、不同采样时间、输出模式、极性及保留位。
+  原厂函数副本仅用于 native 测试，不进入固件。
+- 默认配置 native 字节比较及 ARM 对象常量镜像比较通过。
+- 三种默认存储模式的实际 main 适配器、后端选择和只读出厂回退通过。
+- EEPROM/Flash 每字节断电、读取失败保护、旧版迁移、序列号回绕、
+  损坏回退、出厂只读等回归通过。
+- 硬件上电/ADC/PWM 实测尚未进行；寄存器对照不替代实机验收。
+
+复现（motor_controller 目录）：
+python tests/build_sweep_firmware.py --build-dir <normal> --disable-sweep
+python tests/build_sweep_firmware.py --build-dir <sweep> --enable-sweep
+python tests/run_init_register_tests.py --build-dir <init-tests>
+python tests/run_config_defaults_image_tests.py --build-dir <default-tests>
+python tests/run_storage_selection_tests.py --build-dir <selection-tests>
+python tests/run_config_storage_tests.py --build-dir <storage-tests>
+
+维护注意：ADC/TMR 为本地 BSP 优化，升级厂商库时需保留或重新验证。
+比较体积请使用相同编译器和配置的 map，不使用含调试信息的 AXF 或
+文本 HEX 文件长度。编译时间常量可能造成数个字节的波动。

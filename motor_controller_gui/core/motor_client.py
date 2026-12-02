@@ -331,6 +331,10 @@ class MotorClient:
         """单播电角度对齐；method 见 ElecAlignMethod。"""
         return self._send(motor_id, CMD.ALIGN_ELECTRIC_ANGLE, bytes([method & 0xFF]))
 
+    def get_electrical_alignment_result(self, motor_id: int) -> bool:
+        """读取固件保存的最近一次对齐结果，不启动或重新执行对齐。"""
+        return self._send(motor_id, CMD.ALIGN_ELECTRIC_ANGLE, b"\xff")
+
     def get_speed_limits(self, motor_id: int) -> bool:
         return self._send(motor_id, CMD.GET_SPEED_LIMITS, log=False)
 

@@ -30,6 +30,8 @@ static float s_mcu_temp_cal_c;
 static motor_handle_t *s_motor;
 static uint8_t s_tx_buf[COMM_FRAME_MAX_LEN];
 static bool s_request_unicast;
+static bool s_align_pending, s_verify_pending;
+static uint16_t s_verify_session;
 /* Foreground-only response queue. PTB can be busy with a periodic report;
  * retry replies on subsequent polls instead of silently dropping them. */
 #define REPLY_QUEUE_DEPTH 16u
@@ -378,23 +380,11 @@ static void can_fd_write_i32_be(uint8_t *p, int32_t v)
  * [12..13] 极性探针 Iq int16 BE，单位 mA
  */
 /* Verification v1: explicit big-endian fields, no native struct on wire. */
-/* PTB may still be transmitting the previous frame. Retry only locally and
- * with a bounded delay; sustained send failure still aborts verification. */
-static bool can_fd_verify_send(uint8_t cmd, const uint8_t *p, uint8_t len)
-{
-  uint8_t attempt;
-  for (attempt = 0u; attempt < 5u; ++attempt) {
-    if (can_fd_custom_send_frame(s_node_id, cmd, p, len)) return true;
-    if (attempt < 4u) delay_ms(2u);
-  }
-  return false;
-}
-
-static bool can_fd_verify_sample(const cal_verify_sample_t *sample, void *user)
+static void can_fd_verify_sample(const cal_verify_sample_t *sample)
 {
   uint8_t p[32] = {0};
   p[0] = 1u; p[1] = sample->phase; p[2] = sample->settled ? 1u : 0u;
-  can_fd_codec_write_u16_be(&p[4], *(const uint16_t *)user);
+  can_fd_codec_write_u16_be(&p[4], s_verify_session);
   can_fd_codec_write_u16_be(&p[6], sample->sequence);
   can_fd_write_i32_be(&p[8], (int32_t)sample->elapsed_ms);
   can_fd_write_i32_be(&p[12], can_fd_rad_to_urad(sample->target_rad));
@@ -402,7 +392,7 @@ static bool can_fd_verify_sample(const cal_verify_sample_t *sample, void *user)
   can_fd_write_i32_be(&p[20], can_fd_rad_to_urad(sample->error_rad));
   can_fd_write_i32_be(&p[24], can_fd_rad_to_urad(sample->mechanical_rad));
   can_fd_write_i32_be(&p[28], can_fd_rad_to_urad(sample->expected_mechanical_rad));
-  return can_fd_verify_send(CAN_FD_CMD_VERIFY_SAMPLE, p, sizeof(p));
+  can_fd_custom_reply(CAN_FD_CMD_VERIFY_SAMPLE, p, sizeof(p));
 }
 
 #define CAN_FD_SPEED_LIMIT_FLAG_HARD_OVERSPEED  0x0001u
@@ -437,48 +427,53 @@ static void can_fd_reply_speed_limits(uint8_t cmd, error_t error)
   can_fd_custom_reply(cmd, p, sizeof(p));
 }
 
-static void can_fd_custom_reply_align(error_t result, uint8_t method)
+static void can_fd_custom_reply_align(const cal_alignment_result_t *r)
 {
-  motor_handle_t *m = s_motor;
-  motor_runtime_t *rt;
   uint8_t reply[CAN_FD_ALIGN_REPLY_LEN] = {0};
-  uint8_t flags = 0u;
+  reply[0] = (uint8_t)r->error; reply[1] = r->method;
+  reply[2] = (uint8_t)r->direction; reply[3] = r->flags;
+  can_fd_write_i32_be(&reply[4], can_fd_rad_to_urad(r->theta_rad));
+  can_fd_write_i32_be(&reply[8], can_fd_rad_to_urad(r->offset_rad));
+  can_fd_codec_write_i16_be(&reply[12], can_fd_amp_to_ma(r->probe_a));
+  can_fd_custom_reply(CAN_FD_CMD_ALIGN_ELECTRIC_ANGLE, reply, sizeof(reply));
+}
 
-  reply[0] = (uint8_t)result;
-  reply[1] = method;
-
-  if (m == NULL)
-  {
-    can_fd_custom_reply(CAN_FD_CMD_ALIGN_ELECTRIC_ANGLE, reply, CAN_FD_ALIGN_REPLY_LEN);
-    return;
+static void can_fd_alignment_poll(void)
+{
+  cal_alignment_result_t r;
+  /* Keep the job result until the foreground queue can take a complete copy.
+   * The parser rejects another alignment while this response is pending. */
+  if (s_align_pending && s_reply_count < REPLY_QUEUE_DEPTH && cal_alignment_result(&r)) {
+    bool unicast = s_request_unicast;
+    s_request_unicast = true; /* Subsequent broadcast traffic cannot suppress this reply. */
+    can_fd_custom_reply_align(&r);
+    s_request_unicast = unicast;
+    s_align_pending = false;
   }
+}
 
-  reply[2] = (uint8_t)m->config.param.direction;
-  rt = motor_runtime(m);
-  if (rt != NULL)
-  {
-    if (rt->align_ok)
-    {
-      flags |= CAN_FD_ALIGN_FLAG_OK;
-    }
-    if (rt->align_direction_flipped)
-    {
-      flags |= CAN_FD_ALIGN_FLAG_FLIPPED;
-    }
-    if (rt->align_engaged)
-    {
-      flags |= CAN_FD_ALIGN_FLAG_ENGAGED;
-    }
-    if (rt->electrical_align_done)
-    {
-      flags |= CAN_FD_ALIGN_FLAG_DONE;
-    }
-    can_fd_write_i32_be(&reply[4], can_fd_rad_to_urad(rt->align_theta_after_rad));
-    can_fd_codec_write_i16_be(&reply[12], can_fd_amp_to_ma(rt->align_polarity_test_iq));
+static void can_fd_verify_result(error_t error, uint16_t session, uint16_t samples, float max_error)
+{
+  uint8_t p[12] = {1u, 0u};
+  p[1] = (uint8_t)error;
+  can_fd_codec_write_u16_be(p+2, session);
+  can_fd_codec_write_u16_be(p+4, samples);
+  can_fd_write_i32_be(p+8, can_fd_rad_to_urad(max_error));
+  can_fd_custom_reply(CAN_FD_CMD_VERIFY_ELECTRICAL, p, sizeof(p));
+}
+static void can_fd_verification_poll(void)
+{
+  cal_verify_sample_t sample;
+  cal_verify_result_t result;
+  bool unicast;
+  if (!s_verify_pending || s_reply_count >= REPLY_QUEUE_DEPTH) return;
+  unicast = s_request_unicast; s_request_unicast = true;
+  if (cal_verification_sample(&sample)) can_fd_verify_sample(&sample);
+  if (s_reply_count < REPLY_QUEUE_DEPTH && cal_verification_result(&result)) {
+    can_fd_verify_result(result.error, s_verify_session, result.samples, result.max_error);
+    s_verify_pending = false;
   }
-  reply[3] = flags;
-  can_fd_write_i32_be(&reply[8], can_fd_rad_to_urad(m->config.param.theta_elec_offset_rad));
-  can_fd_custom_reply(CAN_FD_CMD_ALIGN_ELECTRIC_ANGLE, reply, CAN_FD_ALIGN_REPLY_LEN);
+  s_request_unicast = unicast;
 }
 
 static uint16_t can_fd_debug_us_u16(uint32_t us)
@@ -889,46 +884,33 @@ static void can_fd_custom_handle_command(uint8_t cmd, const uint8_t *payload, ui
 
     case CAN_FD_CMD_VERIFY_ELECTRICAL:
       {
-        uint8_t p[12] = {1u, 0u};
-        uint16_t session = (payload_len >= 3u) ? can_fd_codec_read_u16_be(&payload[1]) : 0u;
-        uint16_t samples = 0u;
-        float max_error = 0.0f;
-        /* Never perform a multi-motor verification from a broadcast command. */
+        uint16_t session = payload_len >= 3u ? can_fd_codec_read_u16_be(payload+1) : 0u;
         result = ERR_PARAM;
-        if (payload_len >= 3u && payload[0] == 1u)
-          result = cal_verify_electrical(m, can_fd_verify_sample, &session, &samples, &max_error);
-        p[1] = (uint8_t)result;
-        can_fd_codec_write_u16_be(&p[2], session);
-        can_fd_codec_write_u16_be(&p[4], samples);
-        can_fd_write_i32_be(&p[8], can_fd_rad_to_urad(max_error));
-        /* The last sample can still occupy a TX slot. Do not silently lose
-         * the terminal response after the motor has already been disarmed. */
-        (void)can_fd_verify_send(CAN_FD_CMD_VERIFY_ELECTRICAL, p, sizeof(p));
+        if (payload_len == 3u && payload[0] == 1u) {
+          result = (s_verify_pending || s_align_pending) ? ERR_CALIBRATING : mc_start_electrical_verification();
+          if (result == ERR_NONE) { s_verify_pending = true; s_verify_session = session; }
+        }
+        if (result != ERR_NONE) can_fd_verify_result(result, session, 0u, 0.0f);
       }
       break;
 
     case CAN_FD_CMD_ALIGN_ELECTRIC_ANGLE:
-      if (can_fd_custom_require_disabled())
       {
-        uint8_t method = (uint8_t)CAL_ELEC_ALIGN_METHOD_DEFAULT;
-
-        if (payload_len >= 1u)
-        {
-          method = payload[0];
-          if (method <= (uint8_t)CAL_ELEC_ALIGN_HFI)
-          {
-            result = mc_align_electrical((cal_elec_align_method_t)method);
+        cal_alignment_result_t r = {ERR_NONE};
+        r.method = payload_len ? payload[0] : (uint8_t)CAL_ELEC_ALIGN_METHOD_DEFAULT;
+        /* Read-only recovery after a lost terminal frame; never starts a job.
+         * An active job keeps its eventual terminal reply pending. */
+        if (r.method == 0xFFu) {
+          if (cal_alignment_result(&r)) can_fd_custom_reply_align(&r);
+          else if (!cal_alignment_active(m)) {
+            r.error = ERR_STATE; can_fd_custom_reply_align(&r);
           }
-          else
-          {
-            result = ERR_PARAM;
-          }
+          break;
         }
-        else
-        {
-          result = mc_align_electrical(CAL_ELEC_ALIGN_METHOD_DEFAULT);
-        }
-        can_fd_custom_reply_align(result, method);
+        r.error = (s_align_pending || s_verify_pending) ? ERR_CALIBRATING :
+                  mc_start_electrical_alignment((cal_elec_align_method_t)r.method);
+        if (r.error != ERR_NONE) can_fd_custom_reply_align(&r);
+        else s_align_pending = true; /* 0xAB is terminal-only, never a start ACK. */
       }
       break;
 
@@ -1061,6 +1043,7 @@ static bool can_fd_custom_init(uint16_t node_id)
   s_request_unicast = false;
   s_reply_head = s_reply_tail = s_reply_count = 0u;
   s_reply_drops = 0u;
+  s_align_pending = s_verify_pending = false;
   s_mcu_temp_cal_c = 0.0f;
   s_report_interval_us = 1000000u / (uint32_t)CAN_FD_REPORT_HZ_DEFAULT;
   s_saved_report_interval_us = s_report_interval_us;
@@ -1097,7 +1080,8 @@ static void can_fd_custom_on_rx(const comm_frame_t *frame)
   {
     if (cmd >= CAN_FD_CMD_IAP_ENTER)
     {
-      foc_fsm_stop_identification(s_motor);
+      if (cal_alignment_active(s_motor)) (void)mc_disable();
+    foc_fsm_stop_identification(s_motor);
       foc_sweep_stop(s_motor, SWEEP_STOP);
       can_fd_iap_on_rx(frame);
     }
@@ -1106,6 +1090,7 @@ static void can_fd_custom_on_rx(const comm_frame_t *frame)
 
   if (cmd >= CAN_FD_CMD_IAP_ENTER)
   {
+    if (cal_alignment_active(s_motor)) (void)mc_disable();
     foc_fsm_stop_identification(s_motor);
     foc_sweep_stop(s_motor, SWEEP_STOP);
     can_fd_iap_on_rx(frame);
@@ -1116,8 +1101,11 @@ static void can_fd_custom_on_rx(const comm_frame_t *frame)
   if (cmd == CAN_FD_CMD_VERIFY_ELECTRICAL && frame->id != s_node_id) return;
   if ((cmd == CAN_FD_CMD_GET_SPEED_LIMITS || cmd == CAN_FD_CMD_SET_CURRENT_SOFT_SPEED) && frame->id != s_node_id) return;
   if (cmd >= SWEEP_CMD_CONTROL && cmd <= SWEEP_CMD_RESULT && frame->id != s_node_id) return;
+  if (cmd == CAN_FD_CMD_ALIGN_ELECTRIC_ANGLE && frame->id != s_node_id) return;
   s_request_unicast = (frame->id == s_node_id);
   if (cmd == CAN_FD_CMD_COMMAND_ACK) return; /* response-only; no ACK loops */
+  can_fd_alignment_poll();
+  can_fd_verification_poll();
   can_fd_custom_handle_command(cmd, payload, payload_len);
   if (s_request_unicast && !can_fd_iap_is_active())
   {
@@ -1142,6 +1130,8 @@ static void can_fd_custom_poll(void)
   can_fd_iap_poll();
   can_fd_debug_clock();
   can_fd_custom_flush_reply();
+  can_fd_alignment_poll();
+  can_fd_verification_poll();
   if (s_reply_count != 0u) return; /* replies before periodic telemetry */
 
   /* Debug owns high-rate reporting; retain 5 Hz status for fault/enable supervision. */

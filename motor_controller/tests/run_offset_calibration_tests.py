@@ -28,6 +28,7 @@ with tempfile.TemporaryDirectory(prefix='foc_s03_',ignore_cleanup_errors=True) a
 
 foc=(root/'project/APP/FOC/foc.c').read_text(encoding='utf-8')
 mc=(root/'project/APP/mc_interface.c').read_text(encoding='utf-8')
-assert foc.index('if (!m->current_offset_cal_done)',foc.index('current_sense_init(m);')) < foc.index('cal_elec_align(m);',foc.index('current_sense_init(m);'))
+assert 'cal_elec_align(m);' not in foc
+assert 'mc_start_electrical_alignment(' not in mc[mc.index('error_t mc_init(void)'):mc.index('void mc_poll(void)')]
 assert mc.index('return ERR_OFFSET_CAL;',mc.index('foc_init(m, &cfg);')) < mc.index('ret = mc_runtime_start();')
 print('PASS S03: initialization fails before auto-alignment and current-loop registration')

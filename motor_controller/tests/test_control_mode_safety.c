@@ -10,6 +10,7 @@
 #include "sweep/foc_sweep.h"
 #include "identification/foc_identification.h"
 
+static bool s_auto_align_pending;
 static bool ident_running;
 static unsigned ident_calls;
 bool foc_ident_active(const motor_handle_t *m) { (void)m; return ident_running; }
@@ -40,6 +41,13 @@ void foc_sweep_run_isr(motor_handle_t *m,motor_runtime_t *rt,uint32_t t,foc_swee
   step(m,rt,.125f);
 }
 #endif
+
+bool cal_alignment_active(const motor_handle_t *m) { (void)m;return false; }
+bool cal_alignment_step(motor_handle_t *m) { (void)m;return false; }
+error_t cal_alignment_prepare(motor_handle_t *m,cal_elec_align_method_t method) { (void)m;(void)method;return ERR_NOT_IMPL; }
+error_t cal_verification_prepare(motor_handle_t *m) { (void)m;return ERR_NOT_IMPL; }
+bool cal_alignment_begin(motor_handle_t *m) { (void)m;return false; }
+
 static motor_handle_t motor;
 static motor_runtime_t runtime;
 static unsigned armed,disarms,clears,sensed,executed;

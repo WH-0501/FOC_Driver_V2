@@ -17,6 +17,11 @@ typedef struct
   void *ctx;
 } motor_config_storage_ops_t;
 
+/* Fixed V4 record, also accepting bounded legacy V1--V3 records on read. */
+#define MOTOR_CONFIG_RECORD_SIZE (sizeof(motor_config_t) + 20u)
+bool motor_config_record_info(const uint8_t *buf, uint32_t len, uint32_t *generation);
+void motor_config_record_seal(uint8_t *buf, uint32_t generation);
+
 bool motor_config_register_storage(const motor_config_storage_ops_t *ops);
 void motor_config_clear_storage(void);
 

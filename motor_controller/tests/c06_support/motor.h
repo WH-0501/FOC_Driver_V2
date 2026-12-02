@@ -11,6 +11,9 @@ typedef struct {
   uint8_t fsm_enter_pending, fsm_active_state;
   volatile uint8_t run_enable;
   bool electrical_align_done;
+  bool align_ok,align_engaged,align_direction_flipped;
+  float align_raw_elec_rad,align_raw_engage_rad,align_polarity_test_iq;
+  float align_theta_before_rad,align_theta_after_rad;
   float open_loop_elec_angle_rad,open_loop_omega,open_loop_uq,open_loop_iq;
   uint32_t foc_pos_loop_us, foc_vel_loop_us, foc_cur_loop_us, foc_ctrl_loop_us, foc_control_loop_us;
   uint32_t foc_sense_update_us,foc_current_sense_us,foc_encoder_update_us;

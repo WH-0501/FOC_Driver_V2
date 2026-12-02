@@ -1166,13 +1166,32 @@ QWidget *Window::configPage() {
     method->addItems({"Ud", "Uq", "Ud 双点", "Uq 双点", "HFI"});
     auto align = new QHBoxLayout;
     align->addWidget(method);
-    button(align, "电角对齐", [this, method, show] {
+    auto alignStart = new QPushButton("电角对齐");
+    alignStart->setObjectName("startElectricalAlignment");
+    align->addWidget(alignStart);
+    connect(alignStart, &QPushButton::clicked, this, [this, method, show, alignStart, output] {
         if (!unloaded_->isChecked()) {
-            log("WARNING", "电角对齐必须确认空载");
-            return;
+            log("WARNING", "电角对齐必须确认空载"); return;
         }
-        safeAction(0xab, QByteArray(1, char(method->currentIndex())), "电角对齐会转动电机，确认执行？", show);
+        if (!session.latest(node()) || session.motorEnabled(node())) {
+            log("WARNING", "电角对齐要求目标节点已确认失能"); return;
+        }
+        if (!confirm("电角对齐会转动电机，确认执行？")) return;
+        alignStart->setEnabled(false); method->setEnabled(false);
+        output->setPlainText("对齐请求已发送，等待最终结果；分发 ACK 不代表对齐成功。");
+        auto release = [alignStart, method] {alignStart->setEnabled(true); method->setEnabled(true);};
+        // Reset the controls even if the selected node changes before completion.
+        auto token = request(0xab, QByteArray(1, char(method->currentIndex())));
+        auto selected = node();
+        callbacks_[token] = [this, selected, show, release](QJsonObject o) {
+            release(); if (node() == selected) show(o);
+        };
+        failures_[token] = [output, release](QString why) {
+            release(); output->setPlainText(why + "\n结果未知时请停止电机，检查连接后读取最近结果；不会自动重试对齐。");
+        };
     });
+    button(align, "停止对齐", [this] {request(0x40, QByteArray(1, 0));});
+    button(align, "读取最近结果", [this, show] {request(0xab, QByteArray(1, char(0xff)), show);});
     form->addRow("电角对齐", align);
     auto identRow = new QHBoxLayout;
     button(identRow, "参数辨识 · Rs / Ld / Lq / 磁链", [this] {
@@ -1306,6 +1325,7 @@ QWidget *Window::configPage() {
                                             QString::fromUtf8(QJsonDocument(o).toJson()));
                    });
     });
+    button(verification, "停止验证并失能", [this] { request(0x40, QByteArray(1, 0)); });
     button(verification, "导出电角验证", [this, verifyData] {
         auto path = QFileDialog::getSaveFileName(this, "电角验证数据", {}, "JSON (*.json)");
         QSaveFile file(path);

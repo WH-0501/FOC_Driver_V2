@@ -25,6 +25,8 @@ static void foc_fsm_on_exit(motor_handle_t *m, fsm_state_t state, fsm_state_t ne
     motor_disarm(m);
   /* Rs/Ls -> flux keeps the context. IDLE's own entry disarms once. Other
    * exits must release a still-active measurement before entering the target. */
+  if (state == STATE_ELECTRICAL_ALIGNMENT && next != state && next != STATE_IDLE &&
+      cal_alignment_active(m)) motor_disarm(m);
   if (is_identification(state) && !is_identification(next) &&
       next != STATE_IDLE && foc_ident_active(m)) motor_disarm(m);
 }
@@ -55,11 +57,7 @@ static void foc_fsm_on_enter(motor_handle_t *m, fsm_state_t state)
       foc_fsm_next_state(m, STATE_IDLE);
       break;
     case STATE_ELECTRICAL_ALIGNMENT:
-      if (rt->electrical_align_done || !m->config.auto_align_electrical)
-      {
-        foc_fsm_next_state(m, STATE_ANTICOGGING);
-      }
-      break;
+      break; /* A prepared job owns the stage; manual requests may repeat. */
     case STATE_RUNNING:
       (void)foc_pid_clear(&m->id_pid);
       (void)foc_pid_clear(&m->iq_pid);
@@ -77,10 +75,7 @@ static void foc_fsm_on_enter(motor_handle_t *m, fsm_state_t state)
 
 static void foc_fsm_on_run(motor_handle_t *m, fsm_state_t state, bool outer_tick, uint32_t loop_start_ticks)
 {
-  if (m == NULL)
-  {
-    return;
-  }
+  if (m == NULL) return;
 
   switch (state)
   {
@@ -108,8 +103,17 @@ static void foc_fsm_on_run(motor_handle_t *m, fsm_state_t state, bool outer_tick
       }
       break;
     }
-    case STATE_ENCODER_CALIBRATION:
     case STATE_ELECTRICAL_ALIGNMENT:
+    {
+      bool running = cal_alignment_step(m);
+      if (motor_fault_is_latched(m)) foc_on_fault_latched(m);
+      else if (!running) {
+        if (cal_alignment_active(m) || motor_is_armed(m)) motor_disarm(m);
+        foc_fsm_next_state(m, STATE_IDLE);
+      }
+      break;
+    }
+    case STATE_ENCODER_CALIBRATION:
     case STATE_ANTICOGGING:
       break;
     case STATE_RUNNING:
@@ -213,6 +217,39 @@ error_t foc_fsm_start_identification(motor_handle_t *m, ident_mode_t mode,
   return err;
 }
 
+static error_t start_alignment(motor_handle_t *m, cal_elec_align_method_t method, bool verify)
+{
+  uint32_t irq;
+  error_t err;
+  if (m == NULL) return ERR_NULL;
+  irq = __get_PRIMASK(); __disable_irq();
+  err = mc_kth71_cal_active() ? ERR_CALIBRATING :
+      (verify ? cal_verification_prepare(m) : cal_alignment_prepare(m, method));
+  if (err == ERR_NONE) foc_fsm_next_state(m, STATE_ELECTRICAL_ALIGNMENT);
+  __set_PRIMASK(irq);
+  if (err != ERR_NONE) return err;
+  m->out.duty_a = m->out.duty_b = m->out.duty_c = 0;
+  motor_arm(m);
+  irq = __get_PRIMASK(); __disable_irq();
+  if (m->fsm != STATE_ELECTRICAL_ALIGNMENT || !cal_alignment_begin(m)) {
+    motor_disarm(m);
+    if (m->fsm == STATE_ELECTRICAL_ALIGNMENT)
+      foc_fsm_next_state(m, motor_fault_is_latched(m) ? STATE_FAULT : STATE_IDLE);
+    err = motor_fault_is_latched(m) ? ERR_FAULT_LATCHED : ERR_STATE;
+  }
+  __set_PRIMASK(irq);
+  return err;
+}
+
+error_t foc_fsm_start_alignment(motor_handle_t *m, cal_elec_align_method_t method)
+{
+  return start_alignment(m, method, false);
+}
+error_t foc_fsm_start_verification(motor_handle_t *m)
+{
+  return start_alignment(m, CAL_ELEC_ALIGN_UD, true);
+}
+
 void foc_fsm_stop_identification(motor_handle_t *m)
 {
   uint32_t irq;
@@ -299,6 +336,11 @@ void foc_fsm_request_calibration(motor_handle_t *m, fsm_state_t entry_state)
   if (entry_state == STATE_RSLS_CALIBRATION || entry_state == STATE_FLUX_CALIBRATION)
   {
     (void)foc_fsm_start_identification(m, entry_state == STATE_RSLS_CALIBRATION ? IDENT_RSLS : IDENT_FLUX, NULL);
+    return;
+  }
+
+  if (entry_state == STATE_ELECTRICAL_ALIGNMENT) {
+    (void)foc_fsm_start_alignment(m, CAL_ELEC_ALIGN_METHOD_DEFAULT);
     return;
   }
 

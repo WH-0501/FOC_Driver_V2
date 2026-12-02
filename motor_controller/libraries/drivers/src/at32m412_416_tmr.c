@@ -329,88 +329,42 @@ uint32_t tmr_div_value_get(tmr_type *tmr_x)
   *         - to the structure of tmr_output_config_type
   * @retval none
   */
+/* Preserve the vendor's ordered volatile read/modify/write operations while
+ * sharing the identical field layout of output channels. Startup path only. */
+#if defined(__CC_ARM)
+__attribute__((noinline))
+#endif
+static void tmr_output_field_set(volatile uint32_t *reg, uint32_t mask, uint32_t value)
+{
+  *reg = (*reg & ~mask) | (value & mask);
+}
+
 void tmr_output_channel_config(tmr_type *tmr_x, tmr_channel_select_type tmr_channel, \
                                tmr_output_config_type *tmr_output_struct)
 {
-  tmr_channel_select_type channel;
-  uint8_t cxoctrl_bit2_0 = tmr_output_struct->oc_mode&7U;
-  uint8_t cxoctrl_bit3 = tmr_output_struct->oc_mode>>3U;
-
-  /* set channel output mode */
-  channel = tmr_channel;
-
-  switch(channel)
-  {
-    case TMR_SELECT_CHANNEL_1:
-      tmr_x->cctrl_bit.c1en = FALSE;
-      tmr_x->ctrl2_bit.c1ios = tmr_output_struct->oc_idle_state;
-      tmr_x->ctrl2_bit.c1cios = tmr_output_struct->occ_idle_state;
-      tmr_x->cm1_output_bit.c1c = FALSE;
-      tmr_x->cm1_output_bit.c1octrl = cxoctrl_bit2_0;
-      tmr_x->cm1_output_bit.c1octrl_3 = cxoctrl_bit3;    
-      tmr_x->cctrl_bit.c1p = tmr_output_struct->oc_polarity;
-      tmr_x->cctrl_bit.c1cp = tmr_output_struct->occ_polarity;
-      tmr_x->cctrl_bit.c1en = tmr_output_struct->oc_output_state;
-      tmr_x->cctrl_bit.c1cen = tmr_output_struct->occ_output_state;
-      break;
-
-    case TMR_SELECT_CHANNEL_2:
-      tmr_x->cctrl_bit.c2en = FALSE;
-      tmr_x->ctrl2_bit.c2ios = tmr_output_struct->oc_idle_state;
-      tmr_x->ctrl2_bit.c2cios = tmr_output_struct->occ_idle_state;
-      tmr_x->cm1_output_bit.c2c = FALSE;
-      tmr_x->cm1_output_bit.c2octrl = cxoctrl_bit2_0;
-      tmr_x->cm1_output_bit.c2octrl_3 = cxoctrl_bit3;
-      tmr_x->cctrl_bit.c2p = tmr_output_struct->oc_polarity;
-      tmr_x->cctrl_bit.c2cp = tmr_output_struct->occ_polarity;
-      tmr_x->cctrl_bit.c2en = tmr_output_struct->oc_output_state;
-      tmr_x->cctrl_bit.c2cen = tmr_output_struct->occ_output_state;
-      break;
-
-    case TMR_SELECT_CHANNEL_3:
-      tmr_x->cctrl_bit.c3en = FALSE;
-      tmr_x->ctrl2_bit.c3ios = tmr_output_struct->oc_idle_state;
-      tmr_x->ctrl2_bit.c3cios = tmr_output_struct->occ_idle_state;
-      tmr_x->cm2_output_bit.c3c = FALSE;
-      tmr_x->cm2_output_bit.c3octrl = cxoctrl_bit2_0;
-      tmr_x->cm2_output_bit.c3octrl_3 = cxoctrl_bit3;
-      tmr_x->cctrl_bit.c3p = tmr_output_struct->oc_polarity;
-      tmr_x->cctrl_bit.c3cp = tmr_output_struct->occ_polarity;
-      tmr_x->cctrl_bit.c3en = tmr_output_struct->oc_output_state;
-      tmr_x->cctrl_bit.c3cen = tmr_output_struct->occ_output_state;
-      break;
-
-    case TMR_SELECT_CHANNEL_4:
-      tmr_x->cctrl_bit.c4en = FALSE;
-      tmr_x->ctrl2_bit.c4ios = tmr_output_struct->oc_idle_state;
-      tmr_x->cm2_output_bit.c4c = FALSE;
-      tmr_x->cm2_output_bit.c4octrl = cxoctrl_bit2_0;
-      tmr_x->cm2_output_bit.c4octrl_3 = cxoctrl_bit3;
-      tmr_x->cctrl_bit.c4p = tmr_output_struct->oc_polarity;
-      tmr_x->cctrl_bit.c4cp = tmr_output_struct->occ_polarity;
-      tmr_x->cctrl_bit.c4en = tmr_output_struct->oc_output_state;
-      tmr_x->cctrl_bit.c4cen = tmr_output_struct->occ_output_state;
-      break;
-
-    case TMR_SELECT_CHANNEL_5:
-      tmr_x->ctrl2_bit.c5ios = tmr_output_struct->oc_idle_state;
-      tmr_x->cm3_output_bit.c5octrl = cxoctrl_bit2_0;
-      tmr_x->cm3_output_bit.c5octrl_3 = cxoctrl_bit3;
-      tmr_x->cctrl_bit.c5p = tmr_output_struct->oc_polarity;
-      tmr_x->cctrl_bit.c5en = tmr_output_struct->oc_output_state;
-      break;
-
-    case TMR_SELECT_CHANNEL_6:
-      tmr_x->ctrl2_bit.c6ios = tmr_output_struct->oc_idle_state;
-      tmr_x->cm3_output_bit.c6octrl = cxoctrl_bit2_0;
-      tmr_x->cm3_output_bit.c6octrl_3 = cxoctrl_bit3;
-      tmr_x->cctrl_bit.c6p = tmr_output_struct->oc_polarity;
-      tmr_x->cctrl_bit.c6en = tmr_output_struct->oc_output_state;
-      break;
-
-    default:
-      break;
-  }
+  uint32_t channel, cc, idle, mode;
+  volatile uint32_t *cm;
+  if ((uint32_t)tmr_channel <= 6u && !((uint32_t)tmr_channel & 1u)) channel = (uint32_t)tmr_channel / 2u;
+  else if (tmr_channel == TMR_SELECT_CHANNEL_5) channel = 4u;
+  else if (tmr_channel == TMR_SELECT_CHANNEL_6) channel = 5u;
+  else return;
+  cc = channel * 4u;
+  idle = 8u + channel * 2u;
+  mode = (channel & 1u) * 8u;
+  cm = channel < 2u ? &tmr_x->cm1 : channel < 4u ? &tmr_x->cm2 : &tmr_x->cm3;
+  if (channel < 4u) tmr_output_field_set(&tmr_x->cctrl, 1u << cc, 0u);
+  tmr_output_field_set(&tmr_x->ctrl2, 1u << idle, (uint32_t)tmr_output_struct->oc_idle_state << idle);
+  if (channel < 3u)
+    tmr_output_field_set(&tmr_x->ctrl2, 2u << idle, (uint32_t)tmr_output_struct->occ_idle_state << (idle + 1u));
+  if (channel < 4u) tmr_output_field_set(cm, 3u << mode, 0u);
+  tmr_output_field_set(cm, 0x70u << mode, (uint32_t)tmr_output_struct->oc_mode << (mode + 4u));
+  tmr_output_field_set(cm, 0x10000u << mode, ((uint32_t)tmr_output_struct->oc_mode >> 3u) << (mode + 16u));
+  tmr_output_field_set(&tmr_x->cctrl, 2u << cc, (uint32_t)tmr_output_struct->oc_polarity << (cc + 1u));
+  if (channel < 4u)
+    tmr_output_field_set(&tmr_x->cctrl, 8u << cc, (uint32_t)tmr_output_struct->occ_polarity << (cc + 3u));
+  tmr_output_field_set(&tmr_x->cctrl, 1u << cc, (uint32_t)tmr_output_struct->oc_output_state << cc);
+  if (channel < 4u)
+    tmr_output_field_set(&tmr_x->cctrl, 4u << cc, (uint32_t)tmr_output_struct->occ_output_state << (cc + 2u));
 }
 
 /**

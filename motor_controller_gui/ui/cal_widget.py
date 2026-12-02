@@ -1,5 +1,7 @@
 """电机校准面板：电角度对齐、机械零点、编码器校准等。"""
 
+from PyQt5.QtCore import QTimer
+
 from PyQt5.QtWidgets import (
     QComboBox,
     QFrame,
@@ -47,6 +49,11 @@ class MotorCalWidget(QWidget):
         self._is_enabled_fn = is_enabled_fn or (lambda: False)
         self.verify_dialog = None
         self._build_ui()
+        self._align_pending = False
+        self._align_timer = QTimer(self)
+        self._align_timer.setSingleShot(True)
+        self._align_timer.setInterval(35000)
+        self._align_timer.timeout.connect(self._align_timeout)
 
     def _build_ui(self) -> None:
         root = QVBoxLayout()
@@ -76,12 +83,21 @@ class MotorCalWidget(QWidget):
         self.align_method_hint.setStyleSheet("color: #666;")
 
         self.align_local_btn = QPushButton("本机对齐")
+        self.align_stop_btn = QPushButton("停止对齐")
+        self.align_stop_btn.setEnabled(False)
+        self.align_stop_btn.clicked.connect(self._stop_align)
+        self.align_read_btn = QPushButton("读取最近结果")
+        self.align_read_btn.clicked.connect(
+            lambda: self.client.get_electrical_alignment_result(self.motor_id)
+        )
 
         align_btn_row = QGridLayout()
         align_btn_row.setHorizontalSpacing(6)
         align_btn_row.addWidget(QLabel("对齐方案:"), 0, 0)
         align_btn_row.addWidget(self.align_method_combo, 0, 1)
-        align_btn_row.addWidget(self.align_local_btn, 1, 0, 1, 2)
+        align_btn_row.addWidget(self.align_local_btn, 1, 0)
+        align_btn_row.addWidget(self.align_stop_btn, 1, 1)
+        align_btn_row.addWidget(self.align_read_btn, 2, 0, 1, 2)
 
         self.align_result_label = QLabel("对齐结果：尚未执行")
         self.align_result_label.setWordWrap(True)
@@ -206,17 +222,48 @@ class MotorCalWidget(QWidget):
             self.verify_dialog.close()
             self.verify_dialog.deleteLater()
             self.verify_dialog = None
+        if self.motor_id != motor_id:
+            self._align_timer.stop()
+            self._set_align_pending(False)
+            self.align_result_label.setText("对齐结果：尚未执行")
         self.motor_id = motor_id
 
     def show_align_result(self, result: Dict[str, Any]) -> None:
+        self._align_timer.stop()
+        self._set_align_pending(False)
         self.align_result_label.setText("\n".join(format_align_result_lines(result)))
         color = "#1b5e20" if result.get("ok") else "#b71c1c"
         self.align_result_label.setStyleSheet(f"color: {color};")
 
+    def _set_align_pending(self, pending: bool) -> None:
+        self._align_pending = pending
+        self.align_local_btn.setEnabled(not pending)
+        self.align_method_combo.setEnabled(not pending)
+        self.align_stop_btn.setEnabled(pending)
+        self.verify_btn.setEnabled(not pending)
+        self.save_flash_btn.setEnabled(not pending)
+
     def _align_local(self) -> None:
-        self.align_result_label.setText("对齐结果：已发送，等待应答…")
+        if self._align_pending:
+            return
+        if not self.client.align_electric_angle(self.motor_id, self._current_align_method()):
+            self.align_result_label.setText("对齐请求发送失败")
+            return
+        self._set_align_pending(True)
+        self._align_timer.start()
+        self.align_result_label.setText("对齐请求已发送，等待最终结果…")
         self.align_result_label.setStyleSheet("color: #666;")
-        self.client.align_electric_angle(self.motor_id, self._current_align_method())
+
+    def _stop_align(self) -> None:
+        if self.client.set_enable(self.motor_id, False):
+            self.align_result_label.setText("停止请求已发送，等待对齐结束结果…")
+        else:
+            self.align_result_label.setText("停止请求发送失败，请检查连接并重试停止")
+
+    def _align_timeout(self) -> None:
+        # No automatic restart: a missing response is not proof of motor state.
+        self.align_result_label.setText("等待对齐结果超时，结果未知；请停止电机并检查连接。")
+        self.align_result_label.setStyleSheet("color: #b71c1c;")
 
     def _require_disabled(self) -> bool:
         if self._is_enabled_fn():

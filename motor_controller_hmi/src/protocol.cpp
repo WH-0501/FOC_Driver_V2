@@ -304,6 +304,8 @@ QString errorName(int c) {
         return "标定类型无效";
     case 25:
         return "无锁存故障";
+    case 26:
+        return "操作已取消";
     default:
         return QString("错误 0x%1").arg(c, 2, 16, QChar('0'));
     }

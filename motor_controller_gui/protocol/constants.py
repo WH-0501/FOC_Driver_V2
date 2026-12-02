@@ -235,6 +235,7 @@ class ErrorCode(IntEnum):
     ERR_CALIBRATING = 23
     ERR_CAL_TYPE = 24
     ERR_NO_FAULT = 25
+    ERR_CANCELLED = 26
 
 
 API_ERROR_NAMES = {
@@ -257,6 +258,7 @@ API_ERROR_NAMES = {
     ErrorCode.ERR_CALIBRATING: "正在校准",
     ErrorCode.ERR_CAL_TYPE: "校准类型非法",
     ErrorCode.ERR_NO_FAULT: "无锁存故障",
+    ErrorCode.ERR_CANCELLED: "操作已取消",
 }
 
 

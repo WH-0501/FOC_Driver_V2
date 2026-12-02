@@ -392,10 +392,7 @@ void foc_init(motor_handle_t *m, const motor_config_t *config)
     return; /* Never attempt electrical alignment after failed current sensing. */
   }
 
-  if (m->config.auto_align_electrical)
-  {
-    cal_elec_align(m);
-  }
+  /* Automatic alignment is requested after the runtime ISR has started. */
 }
 
 #if defined(__ARMCC_VERSION)

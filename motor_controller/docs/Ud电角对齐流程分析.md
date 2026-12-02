@@ -1,3 +1,5 @@
+> 2026-11-30：本文保留原同步实现的分析记录。当前对齐已改为 FSM 异步执行，接口、生命周期和结果回复以 [现行说明](PARAMETER_IDENTIFICATION.md#电角对齐也由-fsm-调度2026-11-30) 为准。
+
 # Ud 单点电角对齐流程分析（`cal_method_ud`）
 
 > 项目：`motor_controller/project`  

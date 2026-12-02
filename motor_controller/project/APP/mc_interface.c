@@ -1,6 +1,7 @@
 #include "mc_interface.h"
 #include "foc.h"
 #include "foc_calibration.h"
+#include "identification/foc_identification.h"
 #include "foc_fsm.h"
 #include "foc_fault.h"
 #include "foc_pid.h"
@@ -60,6 +61,8 @@ static error_t mc_runtime_start(void)
   return ERR_NONE;
 }
 
+static bool s_auto_align_pending;
+
 error_t mc_init(void)
 {
   error_t ret;
@@ -93,6 +96,7 @@ error_t mc_init(void)
     return ERR_OFFSET_CAL;
   }
 
+  s_auto_align_pending = m->config.auto_align_electrical;
   ret = mc_runtime_start();
   if (ret != ERR_NONE)
   {
@@ -109,6 +113,11 @@ void mc_poll(void)
   foc_sense_poll_vbus(m);
   mc_kth71_cal_service();
   motor_fault_protect(m);
+  if (s_auto_align_pending) {
+    s_auto_align_pending = false;
+    if (m->fsm == STATE_IDLE && !motor_is_armed(m))
+      (void)mc_start_electrical_alignment(CAL_ELEC_ALIGN_METHOD_DEFAULT);
+  }
 }
 
 void mc_current_loop_isr(void)
@@ -185,22 +194,16 @@ error_t mc_start_calibration(mc_calibration_type_t type)
   if (mc_kth71_cal_active()) return ERR_CALIBRATING;
   if (type == MC_CAL_ENCODER || type == MC_CAL_ANTICOGGING)
     return ERR_NOT_IMPL;
-  if (type == MC_CAL_ELECTRICAL_ALIGN) return mc_align_electrical(CAL_ELEC_ALIGN_METHOD_DEFAULT);
+  if (type == MC_CAL_ELECTRICAL_ALIGN) return mc_start_electrical_alignment(CAL_ELEC_ALIGN_METHOD_DEFAULT);
   return ERR_CAL_TYPE;
 }
 
 void mc_stop_calibration(void)
 {
   motor_handle_t *m = motor_get_handler();
-  foc_fsm_stop_identification(m);
-  if (!foc_fsm_is_calibrating(m->fsm))
-  {
-    return;
-  }
-
-  /* Remaining non-identification calibrations use the existing stop path. */
-  motor_disarm(m);
-  foc_fsm_next_state(m, motor_fault_is_latched(m) ? STATE_FAULT : STATE_IDLE);
+  s_auto_align_pending = false;
+  if (foc_fsm_is_calibrating(m->fsm) || foc_ident_active(m) || cal_alignment_active(m))
+    (void)mc_disable();
 }
 
 bool mc_is_calibrating(void)
@@ -217,6 +220,7 @@ error_t mc_disable(void)
 {
   motor_handle_t *m = motor_get_handler();
   uint32_t irq;
+  s_auto_align_pending = false;
 
   if (s_kth71_cal.phase != MC_KTH71_CAL_PHASE_IDLE)
   {
@@ -334,25 +338,16 @@ error_t mc_set_joint_origin(void)
 
 
 
-error_t mc_align_electrical(cal_elec_align_method_t method)
+error_t mc_start_electrical_alignment(cal_elec_align_method_t method)
 {
-  motor_handle_t *m = motor_get_handler();
-  
-  if (m == NULL) return ERR_PARAM;
+  s_auto_align_pending = false;
+  return foc_fsm_start_alignment(motor_get_handler(), method);
+}
 
-  if (mc_is_enabled())
-  {
-    (void)mc_disable();
-  }
-
-  if (motor_fault_is_latched(m) || (m->fsm == STATE_FAULT))
-  {
-    return ERR_FAULT_LATCHED;
-  }
-
-  if (m->fsm != STATE_IDLE) return ERR_STATE;
-
-  return cal_elec_align_ex(m, method, NULL);
+error_t mc_start_electrical_verification(void)
+{
+  s_auto_align_pending = false;
+  return foc_fsm_start_verification(motor_get_handler());
 }
 
 bool mc_kth71_cal_active(void)

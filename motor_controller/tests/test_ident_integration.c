@@ -10,7 +10,15 @@
 #include "identification/ident_protocol.h"
 #include "foc_modulation.h"
 #include "at32_foc_timing.h"
+
+bool cal_alignment_active(const motor_handle_t *m) { (void)m;return false; }
+bool cal_alignment_step(motor_handle_t *m) { (void)m;return false; }
+error_t cal_alignment_prepare(motor_handle_t *m,cal_elec_align_method_t method) { (void)m;(void)method;return ERR_NOT_IMPL; }
+error_t cal_verification_prepare(motor_handle_t *m) { (void)m;return ERR_NOT_IMPL; }
+bool cal_alignment_begin(motor_handle_t *m) { (void)m;return false; }
+
 static motor_handle_t motor;
+static bool s_auto_align_pending;
 static motor_runtime_t runtime;
 static unsigned mask, armed, writes;
 static uint32_t now;
@@ -50,7 +58,8 @@ void motor_fault_raise(motor_handle_t *m,fault_t f) { m->fault.latched|=f; }
 int motor_fault_is_latched(const motor_handle_t *m) { return m->fault.latched!=0; }
 error_t foc_pid_clear(pid_state_t *p) { memset(p,0,sizeof(*p));return ERR_NONE; }
 bool mc_kth71_cal_active(void) { return encoder_cal; }
-error_t mc_align_electrical(cal_elec_align_method_t method) { (void)method;return ERR_NOT_IMPL; }
+error_t mc_start_electrical_alignment(cal_elec_align_method_t method) { (void)method;return ERR_NOT_IMPL; }
+error_t mc_disable(void) { motor_disarm(&motor); foc_fsm_next_state(&motor,motor_fault_is_latched(&motor)?STATE_FAULT:STATE_IDLE); return ERR_NONE; }
 #include "ident_commands.inc"
 void foc_voltage(motor_handle_t *m,float uq,float ud,float angle) {
   foc_modulation_t mod;

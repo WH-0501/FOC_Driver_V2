@@ -61,6 +61,7 @@ typedef enum
   ERR_OFFSET_CAL = 21,    ///< 电流零偏未校准
   ERR_CTRL_MODE = 22,     ///< 当前控制模式不允许该操作
   ERR_CALIBRATING = 23,   ///< 正在校准中
+  ERR_CANCELLED = 26,    ///< 操作被停止，非硬件故障
   ERR_CAL_TYPE = 24,      ///< 校准类型非法
   ERR_NO_FAULT = 25,      ///< 无故障可清除
 

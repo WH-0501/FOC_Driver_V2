@@ -362,7 +362,13 @@ void Session::run() {
                             if (p.r.node == first.node &&
                                 responseCommand(p.r.cmd) == responseCommand(first.cmd))
                                 conflict = true;
-                        if (!conflict || disabling) {
+                        // Never queue a second physical alignment behind an active one.
+                        // A result query may wait; it cannot restart the motor.
+                        if (conflict && first.cmd == 0xab && first.payload != QByteArray(1, char(0xff))) {
+                            auto token = first.token;
+                            queue_.pop_front();
+                            emit commandFailed(token, "电角对齐仍在等待结果，重复启动已拒绝");
+                        } else if (!conflict || disabling) {
                             r = first;
                             queue_.pop_front();
                             have = true;
@@ -467,7 +473,7 @@ void Session::run() {
                                            responseCommand(old.r.cmd) == responseCommand(r.cmd);
                                 });
                             pending.push_back({r,
-                                               now() + ((r.cmd == 0xab || r.cmd == 0xb1) ? 30 : 2),
+                                               now() + (r.cmd == 0xab ? 35 : r.cmd == 0xb1 ? 30 : 2),
                                                sentAt,
                                                sequence,
                                                false,

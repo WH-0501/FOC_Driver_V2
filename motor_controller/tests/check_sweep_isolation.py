@@ -57,6 +57,7 @@ for build, variant in ((a.default_build, normal), (a.enabled_build, diagnostic))
     fsm = elf_sections(build / 'foc_fsm.o')
     assert any(symbol == 'foc_ident_run_isr' for _, relocs in fsm.values() for _, _, symbol in relocs)
     assert any(symbol == 'foc_run_running' for _, relocs in fsm.values() for _, _, symbol in relocs)
+    assert any(symbol == 'cal_alignment_step' for _, relocs in fsm.values() for _, _, symbol in relocs)
     assert not any('sweep' in symbol for _, relocs in fsm.values() for _, _, symbol in relocs)
     # Foreground request may arm; the ISR dispatch functions must not.
     for name, (_, relocs) in fsm.items():
@@ -67,7 +68,12 @@ for build, variant in ((a.default_build, normal), (a.enabled_build, diagnostic))
     adapter = elf_sections(build / 'foc_identification.o')
     assert not any(symbol.startswith(('foc_fsm_', 'mc_')) or symbol in ('motor_arm', 'motor_disarm', 'motor_shutdown')
                    for _, relocs in adapter.values() for _, _, symbol in relocs)
-for obj in ('ident_engine.o', 'foc_identification.o', 'ident_protocol.o', 'foc_fsm.o'):
+    alignment = elf_sections(build / 'foc_calibration.o')
+    for name, (_, relocs) in alignment.items():
+        if name.startswith('i.cal_alignment_') or name in ('i.advance', 'i.finish', 'i.fail', 'i.commit'):
+            assert not any(symbol in ('delay_ms', 'motor_arm', 'motor_disarm', 'motor_shutdown', 'foc_sense_update') or
+                           symbol.startswith(('foc_fsm_', 'mc_', 'can_')) for _, _, symbol in relocs), name
+for obj in ('ident_engine.o', 'foc_identification.o', 'ident_protocol.o', 'foc_fsm.o', 'foc_calibration.o'):
     # ARMCC .comment records the command line, including the deliberately
     # different -D value. Compare code/data/relocations, not that build metadata.
     before = elf_sections(a.default_build / obj)

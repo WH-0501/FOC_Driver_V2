@@ -63,6 +63,20 @@ class VerifyTests(unittest.TestCase):
         r.finish(parse_verify_result(result()))
         self.assertFalse(r.passed)
 
+    def test_verification_stop_waits_for_terminal_result(self):
+        client=Mock();client.verify_electrical.return_value=True
+        d=AlignmentVerifyDialog(1,client)
+        with patch('ui.alignment_verify_dialog.secrets.randbelow',return_value=6):d.start()
+        d.stop_btn.click()
+        client.set_enable.assert_called_once_with(1,False)
+        self.assertTrue(d.busy)
+        self.assertFalse(d.start_btn.isEnabled())
+        d.receive_result(result(error=26,count=0))
+        self.assertFalse(d.busy)
+        self.assertIn('26',d.status.text())
+        self.assertTrue(d.stop_btn.isEnabled())
+        d.close()
+
     def test_gui_live_result_and_failure(self):
         client=Mock();client.verify_electrical.return_value=True
         d=AlignmentVerifyDialog(1,client)
@@ -95,6 +109,30 @@ class VerifyTests(unittest.TestCase):
         self.assertEqual(w._current_align_method(), 0)  # UD default
         w._open_verify();self.assertIsNotNone(w.verify_dialog)
         w.set_motor_id(2);self.assertIsNone(w.verify_dialog)
+        w.close()
+
+    def test_alignment_wait_stop_timeout_and_terminal_reply(self):
+        client=Mock();client.align_electric_angle.return_value=True
+        w=MotorCalWidget(1,client)
+        w._align_local();w._align_local()
+        client.align_electric_angle.assert_called_once_with(1,0)
+        self.assertFalse(w.align_local_btn.isEnabled())
+        self.assertFalse(w.save_flash_btn.isEnabled())
+        self.assertTrue(w.align_stop_btn.isEnabled())
+        w._align_timeout()
+        self.assertIn('结果未知',w.align_result_label.text())
+        self.assertTrue(w._align_pending)  # never silently restart after timeout
+        w._stop_align();client.set_enable.assert_called_once_with(1,False)
+        self.assertTrue(w._align_pending)  # stop ACK is not a terminal result
+        w.align_read_btn.click();client.get_electrical_alignment_result.assert_called_once_with(1)
+        w.show_align_result({'ok':False,'error':26,'detail':False})
+        self.assertIn('取消',w.align_result_label.text())
+        self.assertFalse(w._align_pending)
+        self.assertTrue(w.align_local_btn.isEnabled())
+        self.assertFalse(w._align_timer.isActive())
+        client.align_electric_angle.return_value=False;w._align_local()
+        self.assertFalse(w._align_pending)
+        self.assertIn('发送失败',w.align_result_label.text())
         w.close()
 
 

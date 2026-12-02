@@ -1,0 +1,55 @@
+Flash size regression — 2026-12-01
+
+Comparison: installed HFI/verification/storage fixes before this change vs this
+change. ARM Compiler 5.06u7, existing Keil includes/defines/scatter, -O2 -Otime.
+Total ROM Size = Code + RO Data + initialized RW Data, including code loaded
+into RAM. Not the ASCII HEX file size or the debug AXF file size.
+
+                    Before (bytes)  After (bytes)  Saved   RW+ZI (unchanged)
+Normal three loops       47124          47120           4      10456
+Sweep                    54716          52580        2136      11520
+Sweep Flash budget: 55296 bytes; remaining space: 580 -> 2716 bytes.
+The 4-byte ordinary-build difference is solely the IAP __TIME__ constant
+encoding (IAP_Init: 104 -> 100 bytes); it is NOT an optimization saving.
+The ordinary build does not link the chirp code and is otherwise unchanged. This does
+NOT recover the earlier HFI/verification/transactional-storage feature growth
+in the ordinary build. Shared wake-boundary and compiler-inline experiments
+were reverted because they did not provide useful size savings.
+
+Changes
+1. Chirp foreground preparation: replace double DDS division with exact uint64
+   division of binary32 frequency * 2^32. Existing sweep admission guarantees
+   integer sample rate 10000..40000 Hz and frequency 20..2000 Hz. Accumulate
+   waveform sum/window weight in Q30 with 64-bit totals; calculate the final
+   mean using hardware float. No waveform table, RAM increase, or ISR changes.
+FSM, HFI, verification, storage, CAN and encoder SPI sources remain unchanged.
+
+Validation
+- 66 ARM objects freshly compiled/linked in each build; no double arithmetic
+  runtime linked. Compiler settings and scatter unchanged.
+- ELF function sections + relocations compared against the pre-change builds:
+  all application functions unchanged except chirp preparation and the normal
+  IAP compile date/time stamp.
+  Three-loop, sweep ISR, FSM loop, HFI, identification algorithm, parameter
+  storage and encoder SPI code unchanged.
+- 360140 phase rounding cases (all integer sample rates + fractional
+  frequencies and half-integer ties): identical DDS steps to old double code.
+- 128 waveforms, including 7-second periods: identical accumulator evolution
+  and zero endpoints. Max DC error 1.16415322e-10, peak difference 0,
+  normalized waveform difference 4.65661287e-10. These are native test results,
+  not hardware measurement; final mean/waveform are tolerance-tested.
+- Real alignment/FSM synthetic rotor suite passed under MSVC for both build
+  profiles: all alignment methods/HFI, stop/fault/wake interleavings,
+  verification samples/backpressure, unchanged parameters.
+- Normal/sweep control mode/foreground enable-stop/ISR dispatch tests passed.
+- Identification plant/lifecycle, deferred alignment/verification protocol,
+  EEPROM/Flash byte-by-byte interrupted-write/migration/fallback tests passed.
+- No motor connected or hardware flashed; runtime WCET/electrical behavior
+  still requires the normal hardware acceptance run.
+
+Reproduction (from motor_controller)
+python tests/build_sweep_firmware.py --build-dir <normal-output> --disable-sweep
+python tests/build_sweep_firmware.py --build-dir <sweep-output> --enable-sweep
+python tests/run_sweep_chirp_precision_tests.py --build-dir <test-output>
+Compare the map's Total ROM Size and Total RW Size, using identical compiler
+and build flags for future changes. Retain safety fixes when comparing sizes.
