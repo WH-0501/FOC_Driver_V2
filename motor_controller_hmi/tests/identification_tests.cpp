@@ -19,6 +19,7 @@ class ProbeBackend : public CanBackend {
     void send(const Frame &f) override {
         int c=quint8(f.bytes[1]);
         if(c==identControl){if(f.bytes.size()>3&&f.bytes[3])++probe_->starts;else ++probe_->stops;}
+        if(c==0x40 && f.bytes.size()>2 && f.bytes[2]==0)++probe_->stops;
         if(c==identApply)++probe_->applies;
         if(c==0x4d)++probe_->saves;
         demo_->send(f);
@@ -30,7 +31,7 @@ class ProbeBackend : public CanBackend {
             if(c==0&&probe_->noTelemetry)continue;
             if(c>=identControl&&c<=identApply){
                 if(probe_->legacy)continue;
-                if(c==identControl&&probe_->holdStart&&f.bytes.size()>4&&identificationActive(quint8(f.bytes[4])))continue;
+                if(c==identControl&&probe_->holdStart&&f.bytes.size()>4&&quint8(f.bytes[4])==7)continue;
                 if(probe_->wrongNode)f.node=2;
             }
             if(c==0x4d&&probe_->saveFailure)f.bytes[2]=0;
@@ -92,6 +93,10 @@ class IdentificationTests : public QObject {
         QVERIFY(!start->isEnabled());QVERIFY(!apply->isEnabled());QVERIFY(!save->isEnabled());
         d.findChild<QCheckBox*>("identSafe")->setChecked(true);
         QTRY_VERIFY(start->isEnabled());start->click();QTRY_COMPARE(probe->starts.load(),1);
+        QTest::qWait(2300); // Longer than the former 2-second command timeout.
+        QVERIFY(!apply->isEnabled());
+        QVERIFY(d.findChild<QLabel*>("identPhase")->text().contains("Lq") ||
+                d.findChild<QLabel*>("identPhase")->text().contains("磁链"));
         QVERIFY(!save->isEnabled());QTRY_VERIFY_WITH_TIMEOUT(apply->isEnabled(),7000);
         QCOMPARE(d.findChild<QTableWidget*>("identResults")->item(0,1)->text(),QString("1.5"));
         QVERIFY(!save->isEnabled());apply->click();QTRY_COMPARE(applied.size(),1);QTRY_VERIFY(save->isEnabled());
@@ -116,6 +121,30 @@ class IdentificationTests : public QObject {
         QTest::qWait(100);s.command(1,identStatus,QByteArray(1,1));
         QTRY_COMPARE(s.parameters(1)["c1"].toObject()["stage"].toInt(),9);
         s.shutdown();QVERIFY(s.wait(3000));
+    }
+    void duplicateStartDoesNotReplaceTerminalWait() {
+        auto p=std::make_shared<Probe>();Session s(nullptr,factory(p));open(s);
+        QSignalSpy replies(&s,&Session::replied),errors(&s,&Session::commandFailed);
+        auto first=s.command(1,identControl,identificationStart(3,{}));
+        QTRY_COMPARE(p->starts.load(),1);QTest::qWait(100);
+        for(const auto &reply:replies)QVERIFY(reply[0].toULongLong()!=first);
+        auto second=s.command(1,identControl,identificationStart(3,{}));
+        QTRY_VERIFY(!errors.empty());QCOMPARE(errors.last()[0].toULongLong(),second);
+        QCOMPARE(p->starts.load(),1);
+        s.command(1,0x40,QByteArray(1,0));
+        auto terminal=[&]{for(const auto &reply:replies)if(reply[0].toULongLong()==first)return reply[3].toJsonObject();return QJsonObject{};};
+        QTRY_COMPARE(terminal()["stage"].toInt(),9);
+        QCOMPARE(terminal()["error"].toInt(),26);QVERIFY(!terminal()["ok"].toBool());
+        QCOMPARE(errors.size(),1);s.shutdown();QVERIFY(s.wait(3000));
+    }
+    void missingTerminalCannotApplyPolledResult() {
+        auto p=std::make_shared<Probe>();p->holdStart=true;Session s(nullptr,factory(p));open(s);
+        IdentificationDialog d(s,Version::V2,1,true,nullptr,1);d.show();
+        d.findChild<QCheckBox*>("identSafe")->setChecked(true);
+        QTRY_VERIFY(button(d,"identStart")->isEnabled());button(d,"identStart")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(d.findChild<QLabel*>("identPhase")->text().contains("辨识完成"),5000);
+        QVERIFY(!button(d,"identApply")->isEnabled());QVERIFY(!button(d,"identSave")->isEnabled());
+        d.reject();s.shutdown();QVERIFY(s.wait(3000));
     }
     void legacyFirmwareAckCannotEnableStart() {
         auto p=std::make_shared<Probe>();p->legacy=true;Session s(nullptr,factory(p));open(s);

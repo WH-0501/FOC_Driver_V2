@@ -76,10 +76,10 @@ void motor_disarm(motor_handle_t *m)
   }
 
   motor_runtime(m)->run_enable = MOTOR_RUN_OFF;
-  foc_ident_on_disarm(m);
   foc_sweep_on_disarm(m);
   m->out.pwm_enable = 0u;
   motor_driver_disarm(&s_motor_driver);
+  foc_ident_on_disarm(m);
   cal_alignment_on_disarm(m);
 }
 
@@ -91,10 +91,10 @@ void motor_shutdown(motor_handle_t *m)
   }
 
   motor_runtime(m)->run_enable = MOTOR_RUN_OFF;
-  foc_ident_on_disarm(m);
   foc_sweep_on_disarm(m);
   m->out.pwm_enable = 0u;
   motor_driver_shutdown(&s_motor_driver);
+  foc_ident_on_disarm(m);
   cal_alignment_on_disarm(m);
 }
 

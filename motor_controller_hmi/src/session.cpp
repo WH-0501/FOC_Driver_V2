@@ -364,10 +364,11 @@ void Session::run() {
                                 conflict = true;
                         // Never queue a second physical alignment behind an active one.
                         // A result query may wait; it cannot restart the motor.
-                        if (conflict && first.cmd == 0xab && first.payload != QByteArray(1, char(0xff))) {
+                        if (conflict && ((first.cmd == 0xab && first.payload != QByteArray(1, char(0xff))) ||
+                            (first.cmd == identControl && first.payload.size() >= 2 && first.payload[1] != 0))) {
                             auto token = first.token;
                             queue_.pop_front();
-                            emit commandFailed(token, "电角对齐仍在等待结果，重复启动已拒绝");
+                            emit commandFailed(token, "标定仍在等待结果，重复启动已拒绝");
                         } else if (!conflict || disabling) {
                             r = first;
                             queue_.pop_front();
@@ -379,7 +380,7 @@ void Session::run() {
                     if (r.cmd == 0x39 || (r.cmd == 0x40 && r.payload == QByteArray(1, 0)) ||
                         (r.cmd == identControl && r.payload == QByteArray::fromHex("0100"))) {
                         for (auto it = pending.begin(); it != pending.end();) {
-                            if (it->r.node == r.node && (it->r.cmd == 0x40 || it->r.cmd == 0x41 || it->r.cmd == identControl)) {
+                            if (it->r.node == r.node && (it->r.cmd == 0x40 || it->r.cmd == 0x41 || (r.cmd == identControl && it->r.cmd == identControl))) {
                                 emit commandFailed(it->r.token,
                                                    "已取消：失能/复位请求优先于尚未确认的使能/模式操作");
                                 it = pending.erase(it);
@@ -473,7 +474,7 @@ void Session::run() {
                                            responseCommand(old.r.cmd) == responseCommand(r.cmd);
                                 });
                             pending.push_back({r,
-                                               now() + (r.cmd == 0xab ? 35 : r.cmd == 0xb1 ? 30 : 2),
+                                               now() + (r.cmd == 0xab || identStart ? 35 : r.cmd == 0xb1 ? 30 : 2),
                                                sentAt,
                                                sequence,
                                                false,
@@ -725,6 +726,9 @@ void Session::run() {
                     nodes.insert(f.node);
                     emit nodeSeen(f.node);
                 }
+                // Older firmware may return acceptance on C0. It is not a terminal result.
+                if (c == identControl && data["ok"].toBool() && identificationActive(data["stage"].toInt()))
+                    continue;
                 bool deferred = false;
                 for (auto &entry : pending)
                     if (entry.r.node == f.node && responseCommand(entry.r.cmd) == c && entry.needsAck &&

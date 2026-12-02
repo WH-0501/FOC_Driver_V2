@@ -31,6 +31,8 @@ def extract(name):
         end+=1
     return api[match.start():end]+'\n'
 (out/'ident_commands.inc').write_text(''.join(extract(n) for n in ('mc_start_calibration','mc_stop_calibration')),encoding='utf-8')
+api=(app/'motor.c').read_text(encoding='utf-8')
+(out/'ident_disarm.inc').write_text(''.join(extract(n) for n in ('motor_disarm','motor_shutdown')),encoding='utf-8')
 includes=[out,root/'tests/sweep_support',root/'tests/c06_support',app,app/'config',app/'FOC',root/'project/Board']
 cmd=[a.cc,'-DFOC_SWEEP_ENABLED='+str(int(a.sweep_enabled)),'-std=c11','-O2','-Wall','-Wextra','-Werror','-Wno-unused-function',*['-I'+str(x) for x in includes],
      str(root/'tests/test_ident_integration.c'),str(ident/'ident_engine.c'),str(app/'FOC/foc_math.c'),

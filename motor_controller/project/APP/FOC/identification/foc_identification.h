@@ -5,6 +5,7 @@
 typedef struct {
   ident_stage_t stage;
   ident_error_t error;
+  error_t completion_error; /* Frozen at hardware-off, not inferred from later fault state. */
   ident_result_t result;
   uint32_t elapsed_ms;
 } foc_ident_status_t;

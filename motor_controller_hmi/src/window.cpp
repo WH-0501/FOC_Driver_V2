@@ -102,14 +102,14 @@ Window::Window(bool factory, bool locked, bool smoke) : smoke_(smoke), locked_(l
             disableToken_ = 0;
         if (o.contains("ok") && !o["ok"].toBool()) {
             auto f = failures_.take(token);
-            callbacks_.remove(token);
+            auto terminal = callbacks_.take(token);
             QString reason = QString("Node %1 · 0x%2 操作失败：%3")
                                  .arg(n)
                                  .arg(c, 2, 16, QChar('0'))
                                  .arg(o["message"].toString("设备拒绝该操作"));
             log("ERROR", reason);
-            if (f)
-                f(reason);
+            if (c == 0xab && terminal) terminal(o);
+            else if (f) f(reason);
             return;
         }
         if (stateRequest && o["telemetry_confirmed"].toBool()) {
@@ -1183,8 +1183,13 @@ QWidget *Window::configPage() {
         // Reset the controls even if the selected node changes before completion.
         auto token = request(0xab, QByteArray(1, char(method->currentIndex())));
         auto selected = node();
-        callbacks_[token] = [this, selected, show, release](QJsonObject o) {
-            release(); if (node() == selected) show(o);
+        callbacks_[token] = [this, selected, show, release, output](QJsonObject o) {
+            release(); if (node() != selected) return;
+            show(o);
+            if (!o["ok"].toBool()) {
+                output->appendPlainText("设备已返回对齐失败/取消结果：" + o["message"].toString() +
+                    "。请结合实时故障码与设备回读的保护阈值检查；不会自动重试。");
+            }
         };
         failures_[token] = [output, release](QString why) {
             release(); output->setPlainText(why + "\n结果未知时请停止电机，检查连接后读取最近结果；不会自动重试对齐。");
@@ -1215,22 +1220,19 @@ QWidget *Window::configPage() {
     l->addLayout(form);
     auto protect = new QGroupBox("保护参数");
     auto pf = new QFormLayout(protect);
-    auto otp = number(0, 150, 80, 0), ocp = number(0, 65535, 5000, 0), uv = number(0, 255, 18, 0),
+    auto otp = number(0, 150, 80, 0), ocp = number(0, 65535, 1500, 0), uv = number(0, 255, 18, 0),
          ov = number(0, 255, 32, 0);
     pf->addRow("过温 °C", otp);
     pf->addRow("过流 mA", ocp);
     pf->addRow("欠压 V", uv);
     pf->addRow("过压 V", ov);
+    auto protectionStatus = new QLabel("未读取设备保护参数；输入框不是设备当前值");
+    protectionStatus->setObjectName("protectionReadback");
+    protectionStatus->setWordWrap(true); pf->addRow(protectionStatus);
+    ocp->setObjectName("protectionCurrent");
     auto pr = new QHBoxLayout;
-    button(pr, "读取", [this, otp, ocp, uv, ov] {
-        request(0x4b, {}, [=](QJsonObject o) {
-            otp->setValue(o["temperature"].toDouble());
-            ocp->setValue(o["current_mA"].toDouble());
-            uv->setValue(o["under_voltage"].toDouble());
-            ov->setValue(o["over_voltage"].toDouble());
-        });
-    });
-    button(pr, "写入保护参数", [this, otp, ocp, uv, ov] {
+    button(pr, "读取", [this] {request(0x4b);});
+    auto writeProtection = button(pr, "写入保护参数", [this, otp, ocp, uv, ov] {
         if (uv->value() >= ov->value()) {
             log("ERROR", "欠压阈值必须小于过压阈值");
             return;
@@ -1239,6 +1241,28 @@ QWidget *Window::configPage() {
                    be16(int(otp->value())) + be16(int(ocp->value())) + QByteArray(1, char(uv->value())) +
                        QByteArray(1, char(ov->value())),
                    "确认修改保护阈值？");
+    });
+    writeProtection->setObjectName("writeProtection");
+    auto invalidateProtection = [=] {
+        protectionStatus->setText("未读取设备保护参数；输入框不是设备当前值");
+        for(auto field : {otp, ocp, uv, ov}) field->setEnabled(false);
+        writeProtection->setEnabled(false);
+    };
+    invalidateProtection();
+    connect(&session, &Session::replied, protect, [=, this](quint64, quint32 n, int c, QJsonObject o) {
+        if(n!=node() || c!=0x4b || !o["valid"].toBool() || !o.contains("current_mA")) return;
+        otp->setValue(o["temperature"].toDouble()); ocp->setValue(o["current_mA"].toDouble());
+        uv->setValue(o["under_voltage"].toDouble()); ov->setValue(o["over_voltage"].toDouble());
+        protectionStatus->setText(QString("设备最近回读 · Node %1 · 过流 %2 mA；编辑值需写入并回读确认")
+            .arg(n).arg(o["current_mA"].toDouble()));
+        for(auto field : {otp, ocp, uv, ov}) field->setEnabled(true);
+        writeProtection->setEnabled(true);
+    });
+    connect(&session, &Session::connectionChanged, protect, [=, this](bool on, const QString &) {
+        invalidateProtection(); if(on) request(0x4b);
+    });
+    connect(nodes_, &QComboBox::currentIndexChanged, protect, [=, this](int) {
+        invalidateProtection(); if(session.connected()) request(0x4b);
     });
     pf->addRow(pr);
     l->addWidget(protect);

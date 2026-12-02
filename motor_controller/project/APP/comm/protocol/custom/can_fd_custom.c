@@ -438,6 +438,15 @@ static void can_fd_custom_reply_align(const cal_alignment_result_t *r)
   can_fd_custom_reply(CAN_FD_CMD_ALIGN_ELECTRIC_ANGLE, reply, sizeof(reply));
 }
 
+static void can_fd_identification_poll(void)
+{
+  bool unicast;
+  if (s_reply_count >= REPLY_QUEUE_DEPTH) return;
+  unicast = s_request_unicast; s_request_unicast = true;
+  ident_protocol_poll(s_motor, can_fd_custom_reply);
+  s_request_unicast = unicast;
+}
+
 static void can_fd_alignment_poll(void)
 {
   cal_alignment_result_t r;
@@ -1044,6 +1053,7 @@ static bool can_fd_custom_init(uint16_t node_id)
   s_reply_head = s_reply_tail = s_reply_count = 0u;
   s_reply_drops = 0u;
   s_align_pending = s_verify_pending = false;
+  ident_protocol_reset();
   s_mcu_temp_cal_c = 0.0f;
   s_report_interval_us = 1000000u / (uint32_t)CAN_FD_REPORT_HZ_DEFAULT;
   s_saved_report_interval_us = s_report_interval_us;
@@ -1105,6 +1115,7 @@ static void can_fd_custom_on_rx(const comm_frame_t *frame)
   s_request_unicast = (frame->id == s_node_id);
   if (cmd == CAN_FD_CMD_COMMAND_ACK) return; /* response-only; no ACK loops */
   can_fd_alignment_poll();
+  can_fd_identification_poll();
   can_fd_verification_poll();
   can_fd_custom_handle_command(cmd, payload, payload_len);
   if (s_request_unicast && !can_fd_iap_is_active())
@@ -1131,6 +1142,7 @@ static void can_fd_custom_poll(void)
   can_fd_debug_clock();
   can_fd_custom_flush_reply();
   can_fd_alignment_poll();
+  can_fd_identification_poll();
   can_fd_verification_poll();
   if (s_reply_count != 0u) return; /* replies before periodic telemetry */
 

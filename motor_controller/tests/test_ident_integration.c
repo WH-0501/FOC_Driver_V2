@@ -23,6 +23,7 @@ static motor_runtime_t runtime;
 static unsigned mask, armed, writes;
 static uint32_t now;
 static uint8_t response[32];
+static unsigned replies, terminals;
 static bool encoder_cal;
 static void (*during_arm)(void);
 static unsigned disarm_calls, shutdown_calls, releases;
@@ -44,12 +45,18 @@ void motor_arm(motor_handle_t *m) {
    * must reject commit and switch the power stage back off. */
   armed=!arm_fails; m->out.pwm_enable=armed;
 }
-static void disarm_notification(motor_handle_t *m) {
-  if (foc_ident_active(m)) ++releases;
-  runtime.run_enable=MOTOR_RUN_OFF;foc_ident_on_disarm(m); armed=0; m->out.pwm_enable=0;
+static int s_motor_driver;
+static void hardware_off(void) {
+  /* Real motor.c must revoke output first, then notify jobs AFTER hardware off. */
+  assert(runtime.run_enable==MOTOR_RUN_OFF && !motor.out.pwm_enable);
+  if(foc_ident_active(&motor)) ++releases;
+  armed=0;
 }
-void motor_disarm(motor_handle_t *m) { ++disarm_calls;disarm_notification(m); }
-void motor_shutdown(motor_handle_t *m) { ++shutdown_calls;disarm_notification(m); }
+void motor_driver_disarm(int *driver) { (void)driver;++disarm_calls;hardware_off(); }
+void motor_driver_shutdown(int *driver) { (void)driver;++shutdown_calls;hardware_off(); }
+void foc_sweep_on_disarm(motor_handle_t *m) { (void)m; }
+void cal_alignment_on_disarm(motor_handle_t *m) { assert(!armed && !foc_ident_active(m)); }
+#include "ident_disarm.inc"
 bool motor_is_armed(const motor_handle_t *m) { (void)m; return armed!=0; }
 void foc_run_running(motor_handle_t *m,bool outer,uint32_t start) {
   (void)m;(void)outer;(void)start;assert(armed && runtime.run_enable==MOTOR_RUN_READY);++running_calls;
@@ -70,11 +77,13 @@ void foc_voltage(motor_handle_t *m,float uq,float ud,float angle) {
 }
 static void reply(uint8_t cmd,const uint8_t *p,uint8_t n) {
   assert(cmd>=IDENT_CMD_CONTROL && cmd<=IDENT_CMD_APPLY && n==28);
+  ++replies; if(cmd==IDENT_CMD_CONTROL) ++terminals;
   memcpy(response,p,n);
 }
 static foc_ident_status_t status(void) { foc_ident_status_t s;foc_ident_status(&s);assert(mask==0);return s; }
 static void reset(void) {
   foc_fsm_stop_identification(&motor); memset(&motor,0,sizeof(motor));memset(&runtime,0,sizeof(runtime));
+  ident_protocol_reset();replies=terminals=0;memset(response,0xff,sizeof(response));
   armed=mask=writes=0; during_arm=NULL; now=0xffffff00u;encoder_cal=false;
   disarm_calls=shutdown_calls=releases=0;arm_fails=voltage_fault=false;
   motor.config.limits.id_limit=motor.config.limits.iq_limit=2;
@@ -124,7 +133,9 @@ static void identification_and_wire(void) {
   ident_protocol_handle(&motor,IDENT_CMD_CONTROL,start,1,reply);assert(response[1]==ERR_PARAM&&!armed);
   encoder_cal=true;ident_protocol_handle(&motor,IDENT_CMD_CONTROL,start,16,reply);
   assert(response[1]==ERR_CALIBRATING&&!armed);encoder_cal=false;
-  ident_protocol_handle(&motor,IDENT_CMD_CONTROL,start,16,reply);assert(response[1]==0 && armed);
+  unsigned before=replies;
+  ident_protocol_handle(&motor,IDENT_CMD_CONTROL,start,16,reply);assert(replies==before && armed);
+  ident_protocol_poll(&motor,reply);assert(replies==before);
   for(unsigned k=0;k<100000 && foc_ident_active(&motor);k++) {
     float alpha=(2*motor.out.duty_a-motor.out.duty_b-motor.out.duty_c)*8;
     float beta=(motor.out.duty_b-motor.out.duty_c)*24*ONE_DIV_SQRT_3;
@@ -136,6 +147,8 @@ static void identification_and_wire(void) {
     motor.state.phase_current.ampere[0]=sqrtf(id*id+iq*iq);
     tick();
   }
+  ident_protocol_poll(&motor,reply);assert(response[1]==ERR_NONE && response[2]==IDENT_DONE && !armed);
+  unsigned count=terminals;ident_protocol_poll(&motor,reply);assert(terminals==count);
   foc_ident_status_t s=status();
   printf("adapter stage=%d error=%d Rs=%g Ld=%g Lq=%g\n",s.stage,s.error,s.result.rs,s.result.ld,s.result.lq);
   assert(s.stage==IDENT_DONE && !armed && motor.fsm==STATE_IDLE);
@@ -162,25 +175,55 @@ static void manual_restart(void) {
   reset();
   /* First commissioning, cancellation and retry use the same normal image. */
   ident_protocol_handle(&motor,IDENT_CMD_CONTROL,start,2,reply);
-  assert(response[1]==ERR_NONE && armed);
+  assert(armed);
   ident_protocol_handle(&motor,IDENT_CMD_CONTROL,stop,2,reply);
-  assert(response[2]==IDENT_CANCELLED && !armed);
+  assert(!armed);ident_protocol_poll(&motor,reply);
+  assert(response[1]==ERR_CANCELLED && response[2]==IDENT_CANCELLED);
   ident_protocol_handle(&motor,IDENT_CMD_CONTROL,start,2,reply);
-  assert(response[1]==ERR_NONE && armed);
+  assert(armed);
   motor.fault.latched=FAULT_GATE_DRIVER;foc_on_fault_latched(&motor);
+  ident_protocol_poll(&motor,reply);assert(response[1]==ERR_FAULT_LATCHED && response[2]==IDENT_FAILED);
   ident_protocol_handle(&motor,IDENT_CMD_CONTROL,start,2,reply);
   assert(response[1]==ERR_FAULT_LATCHED && !armed);
   /* Clearing the fault must not start a new identification automatically. */
   motor.fault.latched=motor.fault.status=0;foc_fsm_next_state(&motor,STATE_IDLE);
   foc_fsm_loop(&motor,true,dwt_get_ticks());assert(!armed && !foc_ident_active(&motor));
   ident_protocol_handle(&motor,IDENT_CMD_CONTROL,start,2,reply);
-  assert(response[1]==ERR_NONE && armed);
+  assert(armed);
   foc_fsm_stop_identification(&motor);
+  ident_protocol_poll(&motor,reply);
   for(unsigned len=3;len<16;len++) {
     uint8_t truncated[16]={1,3};
     ident_protocol_handle(&motor,IDENT_CMD_CONTROL,truncated,(uint8_t)len,reply);
     assert(response[1]==ERR_PARAM && !armed);
   }
+}
+static void deferred_replies(void) {
+  const uint8_t start[]={1,3}, version=1;
+  reset();
+  ident_protocol_handle(&motor,IDENT_CMD_CONTROL,start,2,reply);
+  assert(!replies && armed);tick();
+  ident_protocol_handle(&motor,IDENT_CMD_STATUS,&version,1,reply);
+  assert(replies==1 && !terminals && response[2]==IDENT_RS_LOW);
+  ident_protocol_poll(&motor,reply);assert(replies==1);
+  motor.state.phase_current.ampere[0]=1.6f;tick();
+  assert(!armed && status().stage==IDENT_FAILED && status().error==IDENT_CURRENT);
+  /* Full TX queue delays polling. A new request must not overwrite the result. */
+  ident_protocol_handle(&motor,IDENT_CMD_CONTROL,start,2,reply);
+  assert(response[1]==ERR_CALIBRATING && !armed);
+  ident_protocol_poll(&motor,reply);
+  assert(response[1]==ERR_FAIL && response[2]==IDENT_FAILED && response[3]==IDENT_CURRENT);
+  unsigned count=terminals;
+  for(unsigned i=0;i<5;i++)ident_protocol_poll(&motor,reply);
+  assert(terminals==count);
+  ident_protocol_handle(&motor,IDENT_CMD_CONTROL,start,2,reply);assert(armed);
+  mc_disable();ident_protocol_poll(&motor,reply);
+  assert(response[1]==ERR_CANCELLED && response[2]==IDENT_CANCELLED && !armed);
+  ident_protocol_handle(&motor,IDENT_CMD_CONTROL,start,2,reply);assert(armed);
+  motor.fault.latched=FAULT_SW_OVERCURRENT;foc_on_fault_latched(&motor);
+  motor.fault.latched=0; /* Clearing a later fault must not rewrite the terminal snapshot. */
+  ident_protocol_poll(&motor,reply);
+  assert(response[1]==ERR_FAULT_LATCHED && response[3]==IDENT_EXTERNAL);
 }
 static void fsm_requests_and_exit(void) {
   reset();runtime.electrical_align_done=false;
@@ -323,5 +366,5 @@ static void restart_between_states(void) {
   foc_fsm_next_state(&motor,STATE_FLUX_CALIBRATION);tick();
   assert(!armed && runtime.run_enable==MOTOR_RUN_OFF && motor.fsm==STATE_IDLE);
 }
-int main(void) { lifecycle();identification_and_wire();manual_restart();fsm_requests_and_exit();fsm_rsls_to_flux();startup_interleavings();single_cleanup();restart_between_states();
+int main(void) { lifecycle();identification_and_wire();manual_restart();deferred_replies();fsm_requests_and_exit();fsm_rsls_to_flux();startup_interleavings();single_cleanup();restart_between_states();
   puts("PASS identification lifecycle, PWM reconstruction, wire, apply, manual restart and FSM-owned dispatch/exit");return 0; }

@@ -51,7 +51,7 @@ class DemoBackend final : public CanBackend {
     std::vector<double> fraHz;
     int identStage=0, identMode=0, identMask=0;
     qint64 identAt=0, identElapsed=0;
-    bool identRsApplied=false;
+    bool identRsApplied=false, identPending=false;
     void advanceIdentification() {
         if(!identificationActive(identStage))return;
         identElapsed=timer.elapsed()-identAt;
@@ -73,7 +73,7 @@ class DemoBackend final : public CanBackend {
                 IdentificationConfig c{u16(p,2)/1000.,u16(p,4)/1000.,u16(p,6)/1000.,double(u16(p,8)),
                                        u16(p,10)/100.,u16(p,12)/1000.,u16(p,14)/100.};
                 if(!validateIdentification(c).isEmpty())error=2;
-                else if(enabled||identificationActive(identStage)||fraState==1)error=3;
+                else if(enabled||identPending||identificationActive(identStage)||fraState==1)error=3;
                 else if(!aligned)error=12;
                 else if(p[1]==2&&!identRsApplied)error=2;
                 else {identMode=quint8(p[1]);identStage=identMode==2?5:1;identMask=0;identAt=timer.elapsed();identElapsed=0;}
@@ -101,7 +101,7 @@ class DemoBackend final : public CanBackend {
         parameters[0x48] = pid(.5, .02, 0);
         parameters[0x49] = pid(.2, .001, 0);
         parameters[0x4a] = be16(4096) + be16(100);
-        parameters[0x4b] = be16(80) + be16(5000) + QByteArray::fromHex("1220");
+        parameters[0x4b] = be16(80) + be16(1500) + QByteArray::fromHex("1220");
     }
     void close() override { enabled = false; }
     void send(const Frame &f) override {
@@ -116,6 +116,9 @@ class DemoBackend final : public CanBackend {
         if(cmd>=identControl && cmd<=identApply) {
             if(version!=Version::V2 || !f.node)return;
             result=identificationReply(cmd,p);
+            if(cmd==identControl && result[1]==0 && p.size()>=2 && p[1]!=0) {
+                identPending=true;reply=false;
+            } else if(cmd==identControl && p.size()>=2 && p[1]==0 && identPending) reply=false;
         }
         else if (err)
             result = QByteArray(1, char(err));
@@ -301,6 +304,13 @@ class DemoBackend final : public CanBackend {
     }
     std::vector<Frame> receive() override {
         std::vector<Frame> out;
+        advanceIdentification();
+        if(identPending && !identificationActive(identStage)) {
+            auto result=identificationReply(identStatus,QByteArray(1,1));
+            if(identStage==9)result[1]=26;
+            replies.push_back({node,pack(count++,identControl,result),0});
+            identPending=false;
+        }
         while (!replies.empty()) {
             out.push_back(replies.front());
             replies.pop_front();

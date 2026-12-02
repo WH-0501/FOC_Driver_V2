@@ -5,6 +5,19 @@ using namespace mt;
 class OperationUiTests : public QObject {
     Q_OBJECT
   private slots:
+    void protectionRequiresDeviceReadback() {
+        Window w(false,false,true);
+        auto current=w.findChild<QDoubleSpinBox*>("protectionCurrent");
+        auto status=w.findChild<QLabel*>("protectionReadback");
+        auto write=w.findChild<QPushButton*>("writeProtection");
+        QVERIFY(current && status && write);QVERIFY(!current->isEnabled());QVERIFY(!write->isEnabled());
+        QVERIFY(status->text().contains("未读取"));w.startDemo();
+        QTRY_VERIFY(current->isEnabled());QCOMPARE(current->value(),1500.);
+        QVERIFY(status->text().contains("1500 mA"));QVERIFY(write->isEnabled());
+        current->setValue(5000);QVERIFY(status->text().contains("1500 mA"));
+        w.session.shutdown();QVERIFY(w.session.wait(3000));
+        QTRY_VERIFY(!current->isEnabled());QVERIFY(status->text().contains("未读取"));
+    }
     void sweepCloseStopsProducerAndDisables() {
         if (!qEnvironmentVariable("MOTORTUNE_SWEEP_PREVIEW").isEmpty()) {
             QFontDatabase::addApplicationFont("C:/Windows/Fonts/msyh.ttc");

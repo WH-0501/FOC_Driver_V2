@@ -74,7 +74,7 @@ IdentificationDialog::IdentificationDialog(Session &s,Version v,quint32 n,bool d
     });
     auto emergency=new QShortcut(QKeySequence("Ctrl+Shift+E"),this);
     connect(emergency,&QShortcut::activated,this,[this]{eligible_=applied_=false;session_.emergency();message("已发送急停请求，等待设备状态确认。");});
-    connect(&timer_,&QTimer::timeout,this,[this]{refresh();if(polling_&&!operation_&&!query_)query();});
+    connect(&timer_,&QTimer::timeout,this,[this]{refresh();if(polling_&&!query_)query();});
     timer_.start(100);
     message("读取设备能力与电角对齐状态；旧固件无专用应答时不会允许启动。");
     if(v!=Version::V2)message("参数辨识仅支持 V2 协议，请关闭窗口并切换协议后重新连接。");
@@ -98,14 +98,14 @@ void IdentificationDialog::refresh() {
     auto error=validateIdentification(config());
     start_->setEnabled(writable&&aligned_&&safe_->isChecked()&&error.isEmpty()&&!mayRun_);
     start_->setToolTip(!error.isEmpty()?error:!aligned_?"先关闭此窗口，完成电角对齐后重新打开":"使用当前配置启动离线辨识");
-    stop_->setEnabled(link);queryButton_->setEnabled(link&&!operation_&&!query_);
+    stop_->setEnabled(link);queryButton_->setEnabled(link&&(!operation_||operationCommand_==identControl)&&!query_);
     config_->setEnabled(!mayRun_&&!active&&!operation_);
     apply_->setEnabled(writable&&eligible_&&status_["stage"].toInt()==7&&status_["valid_mask"].toInt()!=0);
     save_->setEnabled(writable&&applied_&&sameResult(status_,appliedResult_));
     if(known_&&!fresh())phase_->setText("状态已过期 · 等待设备确认，不能据此应用或保存");
 }
 void IdentificationDialog::query() {
-    if(!session_.connected()||session_.upgrading()||version_!=Version::V2||!node_||query_||operation_)return;
+    if(!session_.connected()||session_.upgrading()||version_!=Version::V2||!node_||query_||(operation_&&operationCommand_!=identControl))return;
     query_=session_.command(node_,identStatus,QByteArray(1,1),-1,"查询参数辨识进度");
 }
 void IdentificationDialog::start() {
@@ -118,12 +118,13 @@ void IdentificationDialog::start() {
     storage_->setText("本轮结果尚未产生；原设备参数保持不变。");
     operationCommand_=identControl;operationAction_=1;
     operation_=session_.command(node_,identControl,p,-1,"启动电机参数辨识");
-    message("启动请求已提交，等待设备专用应答。");refresh();
+    message("启动请求已提交，等待设备最终应答；可查询进度或停止。");refresh();
 }
 void IdentificationDialog::stop() {
     if(!session_.connected())return;
-    query_=0;eligible_=applied_=false;operationCommand_=identControl;operationAction_=0;
-    operation_=session_.command(node_,identControl,QByteArray::fromHex("0100"),-1,"停止电机参数辨识");
+    eligible_=applied_=false;
+    // Keep the original C0 transaction: disable must not consume its terminal reply.
+    session_.command(node_,0x40,QByteArray(1,0),-1,"停止电机参数辨识");
     polling_=true;message("停止请求已提交，等待设备确认；尚未确认停机。");refresh();
 }
 void IdentificationDialog::apply() {
@@ -166,8 +167,9 @@ void IdentificationDialog::replied(quint64 token,quint32 n,int cmd,const QJsonOb
     operation_=0;
     if(!o["valid"].toBool()||!o["ok"].toBool()) {
         if(operationAction_==1)eligible_=false;
-        message("设备拒绝操作："+o["message"].toString());
-        if(cmd==identControl&&o["valid"].toBool()){known_=false;mayRun_=identificationActive(o["stage"].toInt());}
+        if(cmd==identControl&&o["valid"].toBool()&&(o["stage"].toInt()==8||o["stage"].toInt()==9))
+            acceptStatus(o); // Device-confirmed failure/cancellation, not an unknown outcome.
+        else message("设备拒绝操作："+o["message"].toString());
         refresh();return;
     }
     if(cmd==identControl){
@@ -191,7 +193,6 @@ void IdentificationDialog::failed(quint64 token,const QString &why) {
 void IdentificationDialog::done(int result) {
     timer_.stop();
     if(mayRun_||(known_&&identificationActive(status_["stage"].toInt()))) {
-        session_.command(node_,identControl,QByteArray::fromHex("0100"),-1,"关闭窗口：请求停止辨识");
         session_.command(node_,0x40,QByteArray(1,0),-1,"关闭辨识窗口：请求失能");
     }
     QDialog::done(result);

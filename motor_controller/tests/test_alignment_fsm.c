@@ -44,7 +44,12 @@ void motor_shutdown(motor_handle_t *m) { motor_disarm(m); }
 bool motor_is_armed(const motor_handle_t *m) { (void)m;return armed!=0; }
 void motor_fault_raise(motor_handle_t *m,fault_t f) { m->fault.latched|=f; }
 int motor_fault_is_latched(const motor_handle_t *m) { return m->fault.latched!=0; }
-void motor_fault_protect(motor_handle_t *m) { if(protect_fault) motor_fault_raise(m,FAULT_GATE_DRIVER); }
+typedef struct { int unused; } gate_driver_t;
+static const gate_driver_t *motor_gate(motor_handle_t *m) { (void)m;static gate_driver_t gate;return &gate; }
+static bool gate_driver_read_fault(const gate_driver_t *g) { (void)g;return protect_fault; }
+static void board_get_vbus_and_temp(motor_handle_t *m) { (void)m; }
+bool motor_fault_check_shaft_speed(motor_handle_t *m) { (void)m;return false; }
+#include "alignment_protection.inc"
 error_t foc_pid_clear(pid_state_t *p) { memset(p,0,sizeof(*p));return ERR_NONE; }
 bool mc_kth71_cal_active(void) { return false; }
 bool foc_ident_active(const motor_handle_t *m) { (void)m;return false; }
@@ -86,7 +91,7 @@ void foc_sense_update(motor_handle_t *m) {
 }
 #include "alignment_impl.inc"
 static void tick(void) {
-  now+=50;hfi_model=job.result.method==CAL_ELEC_ALIGN_HFI && (job.phase==P_PREPARED || job.phase==P_HFI);isr=true;foc_sense_update(&motor);foc_fsm_loop(&motor,true,now);isr=false;
+  now+=50;hfi_model=job.result.method==CAL_ELEC_ALIGN_HFI && (job.phase==P_PREPARED || job.phase==P_HFI);isr=true;foc_sense_update(&motor);foc_fsm_loop(&motor,true,now);isr=false;motor_fault_protect(&motor);
 }
 static void stop(void) {
   unsigned irq=__get_PRIMASK();__disable_irq();
@@ -162,7 +167,18 @@ static void verification(void) {
   reset();motor.current_offset_cal_done=false;assert(foc_fsm_start_verification(&motor)==ERR_OFFSET_CAL);
   puts("PASS asynchronous verification: 9 settled points, wrong calibration, mailbox backpressure, stop at 8 stages, wake cancellation/fault, unchanged parameters and no foreground PWM");
 }
+static void foreground_overcurrent(void) {
+  reset();runtime.electrical_align_done=true;motor.config.limits.sw_ocp=1.5f;
+  assert(foc_fsm_start_alignment(&motor,CAL_ELEC_ALIGN_UD)==ERR_NONE);
+  motor.state.phase_current.ampere[0]=1.49f;tick();assert(armed && !motor.fault.latched);
+  motor.state.phase_current.ampere[1]=-1.51f;tick();
+  assert(!armed && motor.fsm==STATE_FAULT && (motor.fault.latched&FAULT_SW_OVERCURRENT));
+  assert(result().error==ERR_FAULT_LATCHED && runtime.electrical_align_done);
+  assert(motor.config.param.theta_elec_offset_rad==1.23f);
+  unsigned before=writes;tick();tick();assert(writes==before && result().error==ERR_FAULT_LATCHED);
+}
 int main(void) {
+  foreground_overcurrent();
   for(int s=-1;s<=1;s+=2)for(int initial=-1;initial<=1;initial+=2)for(int pp=1;pp<=7;pp+=2) {
     reset();sign=s;motor.config.param.direction=initial;poles=pp;motor.config.param.pole_pairs=pp;
     during_arm=waking;assert(foc_fsm_start_alignment(&motor,CAL_ELEC_ALIGN_UD)==ERR_NONE);run();

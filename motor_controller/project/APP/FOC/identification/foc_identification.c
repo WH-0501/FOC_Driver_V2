@@ -17,6 +17,7 @@ static motor_param_t original;
 static uint32_t previous_ticks;
 static bool have_previous;
 static volatile bool ready;
+static error_t completion_error;
 static bool finite_f(float x) { return x >= -FLT_MAX && x <= FLT_MAX; }
 
 void foc_ident_defaults(motor_handle_t *m, ident_config_t *c) {
@@ -38,6 +39,10 @@ void foc_ident_on_disarm(motor_handle_t *m) {
   if (!foc_ident_active(m)) return;
   irq = __get_PRIMASK(); __disable_irq();
   ident_engine_abort(&engine, m->fault.latched ? IDENT_EXTERNAL : IDENT_OK);
+  completion_error = engine.stage == IDENT_CANCELLED ? ERR_CANCELLED :
+      engine.stage != IDENT_FAILED ? ERR_NONE :
+      engine.error == IDENT_EXTERNAL && m->fault.latched ? ERR_FAULT_LATCHED :
+      engine.error == IDENT_TIMEOUT ? ERR_TIMEOUT : ERR_FAIL;
   ready = false; owner = NULL;
   m->state.v_d = m->state.v_q = 0;
   __set_PRIMASK(irq);
@@ -76,6 +81,7 @@ error_t foc_ident_prepare(motor_handle_t *m, ident_mode_t mode, const ident_conf
                           m->config.param.pole_pairs, &seed, m->state.shaft.position_rad)) return ERR_PARAM;
   original = m->config.param;
   have_previous = false; ready = false;
+  completion_error = ERR_NONE;
   __DMB(); owner = m;
   return ERR_NONE;
 }
@@ -95,6 +101,7 @@ void foc_ident_status(foc_ident_status_t *s) {
   if (!s) return;
   irq = __get_PRIMASK(); __disable_irq();
   s->stage = engine.stage; s->error = engine.error; s->result = engine.result;
+  s->completion_error = completion_error;
   s->elapsed_ms = (uint32_t)((float)engine.total*engine.dt*1000.0f);
   __set_PRIMASK(irq);
 }

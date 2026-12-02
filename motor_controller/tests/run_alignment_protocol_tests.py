@@ -26,6 +26,13 @@ stub=r'''
 #define CAN_FD_CMD_VERIFY_SAMPLE 0xB2
 static bool s_request_unicast=true,s_align_pending,s_verify_pending,available,done,active;
 static uint16_t s_node_id=7,s_verify_session;
+static motor_handle_t *s_motor;
+static bool ident_ready;
+static unsigned ident_polls, ident_finals;
+static void ident_protocol_poll(motor_handle_t *m, void (*reply)(uint8_t,const uint8_t *,uint8_t)) {
+ (void)m;ident_polls++;
+ if(ident_ready){uint8_t p[28]={1,26,9};reply(0xc0,p,28);ident_ready=false;}
+}
 static bool vpending,vsample;
 static unsigned vstarts,vfinals,vsamples;
 static uint8_t vdelivered[12];
@@ -39,6 +46,7 @@ static uint8_t delivered[14];
 static bool can_fd_custom_send_frame(uint32_t id,uint8_t cmd,const uint8_t *p,uint8_t n) {
  if(!available)return false;
  assert(id==7);
+ if(cmd==0xc0){assert(n==28 && p[1]==26 && p[2]==9);ident_finals++;}
  if(cmd==0xAB) {assert(n==14);memcpy(delivered,p,n);finals++;}
  if(cmd==0xB1) {assert(n==12);memcpy(vdelivered,p,n);vfinals++;}
  if(cmd==0xB2) {assert(n==32);assert(p[4]==0x12 && p[5]==0x34);vsamples++;}
@@ -58,7 +66,7 @@ static uint16_t can_fd_codec_read_u16_be(const uint8_t *p) {return (uint16_t)((p
 static void can_fd_codec_write_u16_be(uint8_t *p,uint16_t v) {p[0]=v>>8;p[1]=v;}
 static void can_fd_codec_write_i16_be(uint8_t *p,int16_t v) {p[0]=(uint16_t)v>>8;p[1]=(uint8_t)v;}
 '''
-impl=''.join(function(n) for n in ('can_fd_custom_flush_reply','can_fd_custom_reply','can_fd_rad_to_urad','can_fd_amp_to_ma','can_fd_write_i32_be','can_fd_custom_reply_align','can_fd_alignment_poll','can_fd_verify_sample','can_fd_verify_result','can_fd_verification_poll'))
+impl=''.join(function(n) for n in ('can_fd_custom_flush_reply','can_fd_custom_reply','can_fd_rad_to_urad','can_fd_amp_to_ma','can_fd_write_i32_be','can_fd_custom_reply_align','can_fd_identification_poll','can_fd_alignment_poll','can_fd_verify_sample','can_fd_verify_result','can_fd_verification_poll'))
 a0=src.index('    case CAN_FD_CMD_ALIGN_ELECTRIC_ANGLE:');b=src.index('    case CAN_FD_CMD_MCU_TEMP_CALIB:',a0)
 impl+='static void command(const uint8_t *payload,uint8_t payload_len) {motor_handle_t *m=NULL; switch(0xAB) {\n'+src[a0:b]+'} }\n'
 a1=src.index('    case CAN_FD_CMD_VERIFY_ELECTRICAL:');b1=src.index('    case CAN_FD_CMD_ALIGN_ELECTRIC_ANGLE:',a1)
@@ -106,6 +114,16 @@ int main(void) {
  assert(vdelivered[1]==ERR_CANCELLED && vdelivered[2]==0x12 && vdelivered[3]==0x34 && vdelivered[5]==1);
  can_fd_verification_poll();assert(vfinals==nf+1);
  s_request_unicast=true;verify_command(request,2);assert(vdelivered[1]==ERR_PARAM && vstarts==1);
+ /* Same real reply ring for identification: full queue cannot consume a result. */
+ s_request_unicast=true;available=false;
+ for(unsigned i=0;i<16;i++)can_fd_custom_reply(1,&dummy,1);
+ ident_ready=true;s_request_unicast=false;unsigned polls=ident_polls;
+ can_fd_identification_poll();assert(ident_ready && ident_polls==polls && !ident_finals);
+ available=true;can_fd_custom_flush_reply();available=false;
+ can_fd_identification_poll();assert(!ident_ready && !s_request_unicast && !ident_finals && !s_reply_drops);
+ available=true;while(s_reply_count)can_fd_custom_flush_reply();
+ assert(ident_finals==1);can_fd_identification_poll();assert(ident_finals==1);
+ puts("PASS deferred C0: reserved queue slot, retained result, broadcast isolation and exactly one delivery");
  puts("PASS deferred verification: start-only ACK, duplicate/cross-job rejection, queued samples before terminal, queue backpressure, cancellation, session identity and broadcast isolation");
  puts("PASS deferred 0xAB: terminal-only, full TX queue retry, broadcast isolation, immutable payload, once-only automatic reply, duplicate start, cancellation, rejection, read-only recovery");return 0;
 }
