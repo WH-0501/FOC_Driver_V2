@@ -578,7 +578,10 @@ void Session::run() {
                 auto data = response(quint8(c), payload, config_.version);
                 if (!data["valid"].toBool()) {
                     bool debug = c >= 0xb9 && c <= 0xbb;
-                    if (!debug || now() - lastInvalidDebugWarning >= 1) {
+                    if (c == identStatus) {
+                        emit log("WARNING", QString("Node %1 · 拒绝无效的 0xC1 状态帧，载荷 %2 字节，帧头 %3")
+                            .arg(f.node).arg(payload.size()).arg(QString::fromLatin1(payload.left(8).toHex(' '))));
+                    } else if (!debug || now() - lastInvalidDebugWarning >= 1) {
                         emit log(
                             "WARNING",
                             QString("拒绝格式不完整或包含非有限值的应答 0x%1").arg(c, 2, 16, QChar('0')));
@@ -839,6 +842,11 @@ void Session::run() {
                                 .arg(action, actual,
                                      it->apiReply.isEmpty() ? "未收到专用成功应答；分发 ACK 不代表执行成功"
                                                             : "已收到成功应答，但遥测未确认目标状态");
+                    } else if (it->r.cmd == identStatus) {
+                        QString detail = it->acknowledged ? "已收到分发 ACK，未匹配到有效状态应答"
+                            : !it->deferredReply.isEmpty() ? "已收到状态帧，未确认对应的分发 ACK"
+                            : "未确认有效状态应答，也未收到匹配的分发 ACK";
+                        reason = QString("Node %1 · 0xc1 状态查询超时（2 秒）：%2").arg(it->r.node).arg(detail);
                     } else
                         reason = QString("Node %1 · 0x%2 专用应答超时；0x7E 不表示成功")
                                      .arg(it->r.node)

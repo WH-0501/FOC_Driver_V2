@@ -74,7 +74,7 @@ class DemoBackend final : public CanBackend {
                                        u16(p,10)/100.,u16(p,12)/1000.,u16(p,14)/100.};
                 if(!validateIdentification(c).isEmpty())error=2;
                 else if(enabled||identPending||identificationActive(identStage)||fraState==1)error=3;
-                else if(!aligned)error=12;
+                else if(!aligned && !(p.size()>=17 && (p[16]&1)))error=12;
                 else if(p[1]==2&&!identRsApplied)error=2;
                 else {identMode=quint8(p[1]);identStage=identMode==2?5:1;identMask=0;identAt=timer.elapsed();identElapsed=0;}
             }

@@ -56,7 +56,8 @@ bool mc_kth71_cal_active(void) { return false; }
 void foc_ident_on_disarm(motor_handle_t *m) {(void)m;}
 void foc_ident_status(foc_ident_status_t *s) {memset(s,0,sizeof(*s));}
 bool foc_ident_active(const motor_handle_t *m) { (void)m;return false; }
-error_t foc_ident_prepare(motor_handle_t *m,ident_mode_t mode,const ident_config_t *c) {
+error_t foc_ident_prepare(motor_handle_t *m,ident_mode_t mode,const ident_config_t *c,bool use_existing_alignment) {
+  (void)use_existing_alignment;
   (void)m;(void)mode;(void)c;return ERR_NOT_IMPL;
 }
 bool foc_ident_begin(motor_handle_t *m) { (void)m;return false; }
@@ -149,7 +150,7 @@ static void verification(void) {
   offset=motor.config.param.theta_elec_offset_rad;reports=settled=0;
   assert(mc_start_electrical_verification()==ERR_NONE);v=verify_run();
   assert(v.error==ERR_NONE && v.samples==reports && reports>100 && settled==9 && v.max_error<.002f);
-  assert(motor.config.param.theta_elec_offset_rad==offset && runtime.electrical_align_done);
+  assert(motor.config.param.theta_elec_offset_rad==offset && motor.config.param.electrical_align_valid);
   for(unsigned bad=0;bad<3;bad++) {
     motor.config.param.theta_elec_offset_rad=angle_normalize(offset+(bad==0?.7f:0));
     motor.config.param.direction=bad==1?-1:1;poles=bad==2?7:5;reports=settled=0;
@@ -174,12 +175,12 @@ static void verification(void) {
   puts("PASS asynchronous verification: 9 settled points, wrong calibration, mailbox backpressure, stop at 8 stages, wake cancellation/fault, unchanged parameters and no foreground PWM");
 }
 static void foreground_overcurrent(void) {
-  reset();runtime.electrical_align_done=true;motor.config.limits.sw_ocp=1.5f;
+  reset();motor.config.param.electrical_align_valid=true;motor.config.limits.sw_ocp=1.5f;
   assert(mc_start_electrical_alignment(CAL_ELEC_ALIGN_UD)==ERR_NONE);
   motor.state.phase_current.ampere[0]=1.49f;tick();assert(armed && !motor.fault.latched);
   motor.state.phase_current.ampere[1]=-1.51f;tick();
   assert(!armed && motor.fsm==STATE_FAULT && (motor.fault.latched&FAULT_SW_OVERCURRENT));
-  assert(result().error==ERR_FAULT_LATCHED && runtime.electrical_align_done);
+  assert(result().error==ERR_FAULT_LATCHED && motor.config.param.electrical_align_valid);
   assert(motor.config.param.theta_elec_offset_rad==1.23f);
   cal_alignment_diagnostic_t d=result().diagnostic;
   assert(d.valid && d.samples==2 && d.over_count==1 && d.max_run==1);
@@ -239,7 +240,7 @@ static void service_during_cancelled_wake(void) {
   stop();mc_poll();assert(!event_attempts);
 }
 static void notifications(void) {
-  mc_calibration_request_t r={MC_CAL_ELECTRICAL_ALIGN,CAL_ELEC_ALIGN_UD,NULL};
+  mc_calibration_request_t r={MC_CAL_ELECTRICAL_ALIGN,CAL_ELEC_ALIGN_UD,NULL, false};
   notify_reset();assert(mc_request_calibration(&r,receive_event,0xcafe)==ERR_NONE);
   run();assert(!event_attempts && !armed && result().error==ERR_NONE);
   for(unsigned i=0;i<3;++i)mc_poll();
@@ -285,7 +286,7 @@ int main(void) {
   for(int s=-1;s<=1;s+=2)for(int initial=-1;initial<=1;initial+=2)for(int pp=1;pp<=7;pp+=2) {
     reset();sign=s;motor.config.param.direction=initial;poles=pp;motor.config.param.pole_pairs=pp;
     during_arm=waking;assert(mc_start_electrical_alignment(CAL_ELEC_ALIGN_UD)==ERR_NONE);run();
-    assert(result().error==ERR_NONE && motor.config.param.direction==s && runtime.electrical_align_done);
+    assert(result().error==ERR_NONE && motor.config.param.direction==s && motor.config.param.electrical_align_valid);
     assert(fabsf(wrapped(motor.config.param.theta_elec_offset_rad-s*zero*pp))<.002f);
     assert(motor.fsm==STATE_IDLE);
   }
@@ -314,11 +315,11 @@ int main(void) {
   reset();jitter=true;zero=0;assert(mc_start_electrical_alignment(0)==ERR_NONE);run();assert(result().error==ERR_NONE);
   /* Every reachable UD stage can be stopped without fault or further PWM. */
   for(unsigned phase=P_FIRST;phase<=P_FINAL;phase++) {
-    reset();runtime.electrical_align_done=true;assert(mc_start_electrical_alignment(0)==ERR_NONE);
+    reset();motor.config.param.electrical_align_valid=true;assert(mc_start_electrical_alignment(0)==ERR_NONE);
     for(unsigned i=0;i<500000 && job.phase!=phase;i++) tick();
     assert(job.phase==phase);stop();unsigned before=writes;for(unsigned i=0;i<3;i++) tick();
     assert(writes==before && !armed && !motor.fault.latched && result().error==ERR_CANCELLED);
-    assert(motor.config.param.theta_elec_offset_rad==1.23f && motor.config.param.direction==1 && runtime.electrical_align_done);
+    assert(motor.config.param.theta_elec_offset_rad==1.23f && motor.config.param.direction==1 && motor.config.param.electrical_align_valid);
   }
   reset();during_arm=cancel_waking;assert(mc_start_electrical_alignment(0)==ERR_STATE);assert(!armed && result().error==ERR_CANCELLED);
   reset();during_arm=fault_waking;assert(mc_start_electrical_alignment(0)==ERR_FAULT_LATCHED);assert(!armed && result().error==ERR_FAULT_LATCHED);

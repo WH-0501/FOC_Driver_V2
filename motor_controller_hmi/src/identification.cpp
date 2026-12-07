@@ -15,13 +15,14 @@ QString validateIdentification(const IdentificationConfig &c) {
         return "轴速跳闸值须至少为目标轴速的 1.25 倍，且不超过 300 rad/s";
     return {};
 }
-QByteArray identificationStart(int mode, const IdentificationConfig &c) {
+QByteArray identificationStart(int mode, const IdentificationConfig &c, bool useExistingAlignment) {
     const auto error=validateIdentification(c);
     if (mode<1 || mode>3 || !error.isEmpty())
         throw std::invalid_argument(error.isEmpty()?"辨识模式无效":error.toStdString());
     return QByteArray(1,1)+QByteArray(1,char(mode))+be16(qRound(c.current*1000))+
            be16(qRound(c.voltage*1000))+be16(qRound(c.injection*1000))+be16(qRound(c.frequency))+
-           be16(qRound(c.speed*100))+be16(qRound(c.currentTrip*1000))+be16(qRound(c.speedTrip*100));
+           be16(qRound(c.speed*100))+be16(qRound(c.currentTrip*1000))+be16(qRound(c.speedTrip*100))+
+           (useExistingAlignment ? QByteArray(1,1) : QByteArray());
 }
 QString identificationStage(int stage) {
     static const QStringList names={"空闲","Rs · 低电流点","Rs · 高电流点","Ld · d 轴电感",

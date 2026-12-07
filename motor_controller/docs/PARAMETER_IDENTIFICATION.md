@@ -128,7 +128,8 @@ CST 控制段耗时在 `foc_run_running` 内测量，采样耗时及整拍耗时
 ## 前提与范围
 
 - 三相 PMSM，已知极对数，电流采样方向/增益正确，电流零偏校准完成。
-- 本次上电后必须先完成电角对齐，使 `motor_runtime(m)->electrical_align_done` 为真。仅在存储中存在 offset 不满足此条件。
+- 辨识使用有效的电角零偏、方向和极对数。本次成功对齐或读取之前保存的有效校准后可直接开始。成功对齐时设置配置有效标记，只有显式保存后才会掉电保持。
+- V5 的有效标记占用原有填充空间，记录长度和槽位不变。V1–V4 保留原零偏和方向，将标记置为未确认。操作者可以确认沿用同一电机、相线及编码器的既有校准，仅对本次请求有效。恢复出厂清除标记。更换相关硬件后需要重新确认或校准。旧固件可能只读取旧槽，降级前应导出参数。
 - 从 IDLE、功率级未使能且无故障状态启动。与 KTH71 自校准、扫频、正常运行互斥。
 - 磁链阶段需要空载自由旋转。速度单位始终是**电机轴 rad/s**，不乘减速比；例如 20 rad/s 约为 191 rpm。
 - Rs/Ld/Lq 阶段仍会施加电压，q 轴交流注入会产生振荡转矩。转子位移超过 0.12 电角 rad，或轴速超过 1 rad/s 时退出，不会继续使用移动后的数据。
@@ -148,7 +149,7 @@ CST 控制段耗时在 `foc_run_running` 内测量，采样耗时及整拍耗时
 
 ## 固件 API
 
-前台启动/停止头文件：`project/APP/FOC/foc_fsm.h`；配置默认值、查询与应用头文件：`project/APP/FOC/identification/foc_identification.h`。
+前台启动/停止头文件为 `project/APP/mc_interface.h`。配置默认值、查询和应用在 `project/APP/FOC/identification/foc_identification.h`。
 
 ```c
 motor_handle_t *m = motor_get_handler();
@@ -157,7 +158,8 @@ foc_ident_status_t status;
 
 foc_ident_defaults(m, &cfg);
 /* 按电机实际能力设置电流、限压、转速及跳闸阈值。 */
-error_t err = foc_fsm_start_identification(m, IDENT_ALL, &cfg);
+const mc_calibration_request_t request = {MC_CAL_SEQUENCE, CAL_ELEC_ALIGN_UD, &cfg, false};
+error_t err = mc_request_calibration(&request, NULL, 0);
 
 /* 前台轮询，不等待阻塞辨识；控制中断自动推进流程。 */
 foc_ident_status(&status);
@@ -165,12 +167,12 @@ foc_ident_status(&status);
 err = foc_ident_apply(m);  /* 仅更新 RAM 中的 config.param */
 /* 需要掉电保存时再执行原 motor_config_save(&m->config) / CAN 0x4D。 */
 
-foc_fsm_stop_identification(m);        /* 可随时请求停止；无活动辨识时无副作用 */
+mc_stop_identification();              /* 仅停止辨识 */
 ```
 
 默认设置仅作为起始值：0.3 A 测试电流、3 V 电压上限、0.2 V 注入峰值、200 Hz 注入、20 rad/s 目标轴速、1 A 电流跳闸、30 rad/s 轴速跳闸。**默认值仍必须通过现有配置限值校验**，不满足时返回错误，不会扩大保护阈值。
 
-普通应用入口为 `mc_start_calibration(MC_CAL_SEQUENCE)`：使用板级默认值一次完成 Rs→Ld/Lq→磁链。`MC_CAL_RSLS/MC_CAL_FLUX` 可分步执行。先单独 Rs/Ld/Lq，再单独磁链时，需要先应用前一轮结果；`IDENT_ALL` 在同一轮内部直接使用新辨识的 Rs/Ld/Lq，无须中途应用。
+普通应用入口为 `mc_start_calibration(MC_CAL_SEQUENCE)`，一次完成 Rs→Ld/Lq→磁链。`MC_CAL_RSLS/MC_CAL_FLUX` 可分步执行。Ld/Lq 共用同一轮测量的 Rs；单独测磁链使用当前配置中的 Rs/Ld/Lq。完整模式直接使用本轮测量值。
 
 辨识期间原配置与正常运行 PID 不变。只有完成并显式应用后才更新参数，不自动重整定正常运行 PID。若从启动到应用期间电机本体配置被改变，则拒绝应用，以免混用旧配置下的结果。
 
@@ -184,7 +186,7 @@ foc_fsm_stop_identification(m);        /* 可随时请求停止；无活动辨�
 | `0xC1` | 查询阶段、错误及结果 | version=1 |
 | `0xC2` | 应用成功结果到 RAM | version=1；只能 IDLE、未使能、无锁存故障时执行 |
 
-`0xC0` action：0=停止，1=Rs/Ld/Lq，2=磁链，3=完整流程。停止只需 `[1,0]`。常用完整辨识直接发送 `[1,3]`；启动的扩展配置形式保持兼容，7 个参数必须全部提供。短启动必须恰好 2 字节，完整形式允许 CAN-FD DLC 尾部填充。以下均指命令 payload，不包含已有 CAN 协议头。
+`0xC0` action：0=停止，1=Rs/Ld/Lq，2=磁链，3=完整流程。停止只需 `[1,0]`。常用完整辨识直接发送 `[1,3]`；启动的扩展配置形式保持兼容，7 个参数必须全部提供。短启动必须恰好 2 字节，完整形式允许 CAN-FD DLC 尾部填充。以下均指命令 payload。
 
 最小操作序列：`C0 [1,3]` 启动 → `C1 [1]` 查询至完成 → `C2 [1]` 应用 → 按需使用原 `4D` 保存。停止使用 `C0 [1,0]`；异常处理后重新发送同一启动指令即可，无须切换固件或修改编译宏。
 
@@ -199,6 +201,7 @@ foc_fsm_stop_identification(m);        /* 可随时请求停止；无活动辨�
 | 10 | u16 BE | 目标轴速，0.01 rad/s |
 | 12 | u16 BE | 瞬时电流跳闸 mA |
 | 14 | u16 BE | 轴速跳闸，0.01 rad/s |
+| 16 | u8 | 可选 bit0：已确认沿用当前电角校准，仅本次。默认 0，使用设备的有效标记 |
 
 例如完整流程默认参数 payload：
 

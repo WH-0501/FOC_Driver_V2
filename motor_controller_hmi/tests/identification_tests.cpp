@@ -9,17 +9,29 @@ struct Probe {
     std::atomic<int> starts{0},stops{0},applies{0},saves{0};
     std::atomic<bool> rsFailure{false},legacy{false},holdStart{false},saveFailure{false},noTelemetry{false},wrongNode{false};
     std::atomic<int> ldMotion{0}; // 1 detailed reply, 2 legacy reply
+    std::atomic<bool> dropRunningStatus{false};
+    std::atomic<bool> restoredAlignment{false}, reuseRequested{false};
 };
 class ProbeBackend : public CanBackend {
     std::unique_ptr<CanBackend> demo_=createBackend(Connection{});
     std::shared_ptr<Probe> probe_;
   public:
     explicit ProbeBackend(std::shared_ptr<Probe> p):probe_(std::move(p)){}
-    void open(const Connection &c) override {demo_->open(c);}
+    void open(const Connection &c) override {
+        demo_->open(c);
+        // Seed the device before session commands, as if Flash were loaded.
+        if (probe_->restoredAlignment)
+            demo_->send({1,pack(0,0xab,QByteArray(1,0)),0});
+    }
     void close() override {demo_->close();}
     void send(const Frame &f) override {
         int c=quint8(f.bytes[1]);
-        if(c==identControl){if(f.bytes.size()>3&&f.bytes[3])++probe_->starts;else ++probe_->stops;}
+        if(c==identControl){
+            if(f.bytes.size()>3&&f.bytes[3]){
+                ++probe_->starts;
+                probe_->reuseRequested=f.bytes.size()>18 && (f.bytes[18]&1);
+            } else ++probe_->stops;
+        }
         if(c==0x40 && f.bytes.size()>2 && f.bytes[2]==0)++probe_->stops;
         if(c==identApply)++probe_->applies;
         if(c==0x4d)++probe_->saves;
@@ -32,6 +44,10 @@ class ProbeBackend : public CanBackend {
             if(c==0&&probe_->noTelemetry)continue;
             if(c>=identControl&&c<=identApply){
                 if(probe_->legacy)continue;
+                // Lose a C1 data frame but keep the dispatch ACK. Its
+                // deadline falls after the pending C0 test result arrives.
+                if (c==identStatus && f.bytes.size()>4 && f.bytes[4]>=2 && f.bytes[4]<=6 &&
+                    probe_->dropRunningStatus.exchange(false)) continue;
                 if(c==identControl&&probe_->holdStart&&f.bytes.size()>4&&quint8(f.bytes[4])==7)continue;
                 if(probe_->rsFailure && (c==identControl||c==identStatus) && f.bytes.size()>4 && f.bytes[4]==7) {
                     QByteArray p(40,0);p[0]=1;p[1]=c==identControl?9:0;p[2]=8;p[3]=10;p[5]=1;p[6]=1;p[7]=1;
@@ -156,6 +172,38 @@ class IdentificationTests : public QObject {
         s.selectNode(2);QTest::qWait(150);QVERIFY(!apply->isEnabled());QVERIFY(!save->isEnabled());
         d.reject();s.shutdown();QVERIFY(s.wait(3000));
     }
+    void rlIdentificationWithExistingAlignment_data() {
+        QTest::addColumn<bool>("restored");
+        QTest::newRow("saved-calibration") << true;
+        QTest::newRow("explicit-legacy-confirmation") << false;
+    }
+    void rlIdentificationWithExistingAlignment() {
+        QFETCH(bool,restored);
+        auto p=std::make_shared<Probe>();p->restoredAlignment=restored;
+        Session s(nullptr,factory(p));s.open({});QTRY_VERIFY(s.telemetryFresh(1));
+        IdentificationDialog d(s,Version::V2,1,true,nullptr,1);d.show();
+        d.findChild<QCheckBox*>("identSafe")->setChecked(true);
+        auto reuse=d.findChild<QCheckBox*>("identReuseAlignment");
+        if (!restored) {
+            QTRY_VERIFY(reuse->isEnabled());
+            QVERIFY(!button(d,"identStart")->isEnabled());
+            reuse->setChecked(true);
+        }
+        QTRY_VERIFY(button(d,"identStart")->isEnabled());button(d,"identStart")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(button(d,"identApply")->isEnabled(),4000);
+        QCOMPARE(p->starts.load(),1);
+        QCOMPARE(p->reuseRequested.load(),!restored);
+        QVERIFY(!reuse->isChecked());
+        auto results=d.findChild<QTableWidget*>("identResults");
+        QCOMPARE(results->item(0,1)->text(),QString("1.5"));
+        QCOMPARE(results->item(1,1)->text(),QString("1.2"));
+        QCOMPARE(results->item(2,1)->text(),QString("1.8"));
+        QCOMPARE(results->item(3,1)->text(),QString("1.5"));
+        QCOMPARE(results->item(4,1)->text(),QString("—"));
+        button(d,"identApply")->click();
+        QTRY_VERIFY(button(d,"identSave")->isEnabled());
+        d.reject();s.shutdown();QVERIFY(s.wait(3000));
+    }
     void ldMotionDisplaysPartialRs_data() {
         QTest::addColumn<int>("reply");
         QTest::addColumn<QString>("reason");
@@ -191,6 +239,30 @@ class IdentificationTests : public QObject {
         QTest::qWait(100);s.command(1,identStatus,QByteArray(1,1));
         QTRY_COMPARE(s.parameters(1)["c1"].toObject()["stage"].toInt(),9);
         s.shutdown();QVERIFY(s.wait(3000));
+    }
+    void statusTimeoutKeepsTerminalFailureAndRetriesRead() {
+        auto p=std::make_shared<Probe>();p->ldMotion=1;p->dropRunningStatus=true;
+        Session s(nullptr,factory(p));open(s);
+        IdentificationDialog d(s,Version::V2,1,true,nullptr,1);d.show();
+        QSignalSpy errors(&s,&Session::commandFailed);
+        d.findChild<QCheckBox*>("identSafe")->setChecked(true);
+        QTRY_VERIFY(button(d,"identStart")->isEnabled());button(d,"identStart")->click();
+        auto phase=d.findChild<QLabel*>("identPhase");
+        auto message=d.findChild<QLabel*>("identMessage");
+        const QString reason="0.125 rad 超过 0.12 rad";
+        QTRY_VERIFY_WITH_TIMEOUT(message->text().contains(reason),5000);
+        const auto terminal=phase->text();
+        QTRY_COMPARE_WITH_TIMEOUT(errors.size(),1,3800);
+        const auto timeout=errors.first()[1].toString();
+        QVERIFY(timeout.contains("0xc1 状态查询超时"));
+        QVERIFY(timeout.contains("已收到分发 ACK"));
+        QVERIFY(message->text().contains(reason));
+        QVERIFY(phase->text().contains("Ld"));
+        QCOMPARE(d.findChild<QTableWidget*>("identResults")->item(0,1)->text(),QString("1.5（仅供诊断）"));
+        QTRY_COMPARE_WITH_TIMEOUT(phase->text(),terminal,2400);
+        QCOMPARE(p->starts.load(),1);
+        QVERIFY(!button(d,"identApply")->isEnabled());QVERIFY(!button(d,"identSave")->isEnabled());
+        d.reject();s.shutdown();QVERIFY(s.wait(3000));
     }
     void duplicateStartDoesNotReplaceTerminalWait() {
         auto p=std::make_shared<Probe>();Session s(nullptr,factory(p));open(s);

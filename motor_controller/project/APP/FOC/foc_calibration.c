@@ -117,10 +117,11 @@ static void finish(error_t error) {
     if (job.saved_direction == -m->config.param.direction) raw = angle_normalize(-raw);
     m->config.param.theta_elec_offset_rad = job.saved_offset;
     m->config.param.direction = job.saved_direction;
-    rt->electrical_align_done = job.saved_done;
+    m->config.param.electrical_align_valid = job.saved_done;
     rt->align_ok = false;
   } else {
-    rt->electrical_align_done = rt->align_ok = true;
+    m->config.param.electrical_align_valid = 1u;
+    rt->align_ok = true;
     job.result.flags = 1u | 4u | 8u | (job.flipped ? 2u : 0u);
   }
   job.result.error = error;
@@ -174,7 +175,7 @@ error_t cal_alignment_prepare(motor_handle_t *m, cal_elec_align_method_t method)
   job.result.method = (uint8_t)method;
   job.saved_offset = m->config.param.theta_elec_offset_rad;
   job.saved_direction = m->config.param.direction;
-  job.saved_done = rt->electrical_align_done;
+  job.saved_done = m->config.param.electrical_align_valid == 1u;
   job.angle = cfg.align_angle_rad;
   job.ud = uq_axis() ? 0.0f : cfg.voltage_d_v;
   job.uq = uq_axis() ? cfg.voltage_q_v : 0.0f;
@@ -221,7 +222,7 @@ bool cal_alignment_begin(motor_handle_t *m) {
   rt = motor_runtime(m);
   rt->align_theta_before_rad = m->state.theta_elec_rad;
   rt->align_ok = rt->align_engaged = rt->align_direction_flipped = false;
-  rt->electrical_align_done = false;
+  m->config.param.electrical_align_valid = 0u;
   rt->align_polarity_test_iq = 0.0f;
   if (m->config.param.direction != DIR_CW && m->config.param.direction != DIR_CCW)
     m->config.param.direction = DIR_CW;

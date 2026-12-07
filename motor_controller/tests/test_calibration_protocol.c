@@ -87,7 +87,8 @@ error_t cal_alignment_prepare(motor_handle_t *m,cal_elec_align_method_t method) 
   (void)m;if((unsigned)method>4)return ERR_PARAM;return start(CAN_FD_CMD_ALIGN_ELECTRIC_ANGLE);
 }
 error_t cal_verification_prepare(motor_handle_t *m) {(void)m;return start(CAN_FD_CMD_VERIFY_ELECTRICAL);}
-error_t foc_ident_prepare(motor_handle_t *m,ident_mode_t mode,const ident_config_t *cfg) {
+error_t foc_ident_prepare(motor_handle_t *m,ident_mode_t mode,const ident_config_t *cfg,bool use_existing_alignment) {
+  (void)use_existing_alignment;
   (void)m;(void)mode;(void)cfg;return start(IDENT_CMD_CONTROL);
 }
 bool foc_ident_begin(motor_handle_t *m) {(void)m;return active&&armed;}

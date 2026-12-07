@@ -48,15 +48,21 @@ static void legacy(uint8_t *d,const motor_config_t *c,unsigned version) {
   uint16_t v=version,n=version==1?offsetof(motor_config_t,mit):sizeof(*c);
   memset(d,255,MOTOR_CONFIG_RECORD_SIZE);memcpy(d,&magic,4);memcpy(d+4,&v,2);memcpy(d+6,&n,2);
   memcpy(d+12,c,n);checksum=hash(d+12,n);memcpy(d+8,&checksum,4);
+  if (version == 4) motor_config_record_seal(d, 0u);
 }
 int main(void) {
   motor_config_t a,b,out;
   motor_config_set_defaults(&a);b=a;a.param.phase_resistance=1;b.param.phase_resistance=2;
+  a.param.electrical_align_valid=1u;
+  a.param.direction=DIR_CCW;
+  a.param.theta_elec_offset_rad=.8f;
   for(unsigned medium=0;medium<2;medium++) {
     is_flash=medium!=0;mount();
     uint8_t *mem=is_flash?flash_mem:eeprom_mem;unsigned size=is_flash?sizeof(flash_mem):sizeof(eeprom_mem);
     unsigned primary=is_flash?2048:0,backup=is_flash?4096:512;
     memset(mem,255,size);assert(motor_config_save(&a));assert(motor_config_load(&out)&&out.param.phase_resistance==1);
+    assert(out.param.electrical_align_valid==1u && out.param.direction==DIR_CCW &&
+           out.param.theta_elec_offset_rad==.8f);
     memcpy(snapshot,mem,size);events=0;assert(motor_config_save(&b));unsigned total=events;
     assert(motor_config_load(&out)&&out.param.phase_resistance==2);
     for(unsigned cut=0;cut<=total;cut++) {
@@ -64,6 +70,7 @@ int main(void) {
       bool saved=motor_config_save(&b);budget=-1;mount();
       assert(motor_config_load(&out));
       assert(out.param.phase_resistance==(saved?2:1));
+      assert(out.param.electrical_align_valid==(saved?0u:1u));
       assert(!memcmp(mem+primary,snapshot+primary,MOTOR_CONFIG_RECORD_SIZE));
     }
     /* Both slots valid, newest is selected; a damaged newest falls back. */
@@ -75,9 +82,10 @@ int main(void) {
     read_fail=1;events=0;assert(!motor_config_save(&a)&&!events);read_fail=0;
     memcpy(mem,snapshot,size);reads=0;fail_on_read=3;events=0;
     assert(!motor_config_save(&b)&&!events);fail_on_read=0;
-    for(unsigned version=1;version<=3;version++) {
+    for(unsigned version=1;version<=4;version++) {
       memset(mem,255,size);legacy(mem+primary,&a,version);
       assert(motor_config_load(&out)&&out.param.phase_resistance==1);
+      assert(out.param.electrical_align_valid==0u && out.param.theta_elec_offset_rad==.8f);
       assert(motor_config_save(&b));assert(motor_config_load(&out)&&out.param.phase_resistance==2);
       assert(!memcmp(mem+primary+12,&a,version==1?offsetof(motor_config_t,mit):sizeof(a)));
     }
@@ -96,5 +104,6 @@ int main(void) {
   assert(motor_config_load(&out)&&out.param.phase_resistance==1);
   assert(motor_config_save(&b));assert(motor_config_load(&out)&&out.param.phase_resistance==2);
   assert(!memcmp(flash_mem+12,&a,sizeof(a)));
+  assert(motor_config_reset(&out) && out.param.electrical_align_valid==0u);
   return 0;
 }

@@ -48,15 +48,18 @@ void foc_ident_on_disarm(motor_handle_t *m) {
   m->state.v_d = m->state.v_q = 0;
   __set_PRIMASK(irq);
 }
-static error_t admission(motor_handle_t *m, const ident_config_t *c) {
+static error_t admission(motor_handle_t *m, const ident_config_t *c, bool use_existing_alignment) {
   motor_runtime_t *rt = motor_runtime(m);
   float bus = m->state.vbus_filtered;
   if (!rt || m != motor_get_handler()) return ERR_PARAM;
   if (m->fault.latched || m->fault.status || m->fsm == STATE_FAULT) return ERR_FAULT_LATCHED;
   if (owner || m->fsm != STATE_IDLE || motor_is_armed(m)) return ERR_STATE;
   if (!m->current_offset_cal_done) return ERR_OFFSET_CAL;
-  if (!rt->electrical_align_done) return ERR_ALIGIN_FAILED;
-  if (m->config.param.direction != DIR_CW && m->config.param.direction != DIR_CCW) return ERR_PARAM;
+  const motor_param_t *p = &m->config.param;
+  if ((p->electrical_align_valid != 1u && !use_existing_alignment) ||
+      (p->direction != DIR_CW && p->direction != DIR_CCW) || !p->pole_pairs ||
+      !(p->theta_elec_offset_rad >= 0.0f && p->theta_elec_offset_rad < _2PI))
+    return ERR_ALIGIN_FAILED;
   if (!finite_f(bus) || !(bus > 1) || !finite_f(m->state.shaft.velocity_rad_s) ||
       fabsf(m->state.shaft.velocity_rad_s) > 0.5f) return ERR_STATE;
   if (!(c->current_trip_a <= m->config.limits.id_limit) ||
@@ -67,13 +70,14 @@ static error_t admission(motor_handle_t *m, const ident_config_t *c) {
       !(c->speed_trip_rad_s < MAX_VELOCITY_RAD_S)) return ERR_PARAM;
   return ERR_NONE;
 }
-error_t foc_ident_prepare(motor_handle_t *m, ident_mode_t mode, const ident_config_t *cfg) {
+error_t foc_ident_prepare(motor_handle_t *m, ident_mode_t mode, const ident_config_t *cfg,
+                         bool use_existing_alignment) {
   ident_config_t c;
   ident_result_t seed;
   error_t err;
   if (!m) return ERR_NULL;
   if (cfg) c = *cfg; else foc_ident_defaults(m, &c);
-  err = admission(m, &c); if (err != ERR_NONE) return err;
+  err = admission(m, &c, use_existing_alignment); if (err != ERR_NONE) return err;
   seed.rs = m->config.param.phase_resistance; seed.ld = m->config.param.inductance_d;
   seed.lq = m->config.param.inductance_q; seed.flux = 0; seed.valid = 0;
   /* MC masks interrupts while preparing the request. Engine start validates before modifying

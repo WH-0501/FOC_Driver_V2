@@ -14,7 +14,8 @@ void foc_ident_defaults(motor_handle_t *m, ident_config_t *cfg);
 /* Foreground MC calls prepare and begin in short IRQ critical sections:
  * prepare reserves the engine without enabling PWM; begin releases ISR
  * execution after foreground driver wake-up. Neither changes the motor FSM. */
-error_t foc_ident_prepare(motor_handle_t *m, ident_mode_t mode, const ident_config_t *cfg);
+error_t foc_ident_prepare(motor_handle_t *m, ident_mode_t mode, const ident_config_t *cfg,
+                         bool use_existing_alignment);
 bool foc_ident_begin(motor_handle_t *m);
 /* Sole context-release hook: called by motor_disarm/shutdown, no FSM/PWM calls. */
 void foc_ident_on_disarm(motor_handle_t *m);

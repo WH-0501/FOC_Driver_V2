@@ -19,6 +19,11 @@
 
 static void foc_validate_config(motor_handle_t *m)
 {
+  if (m->config.param.pole_pairs == 0u ||
+      (m->config.param.direction != DIR_CW && m->config.param.direction != DIR_CCW) ||
+      !(m->config.param.theta_elec_offset_rad >= 0.0f &&
+        m->config.param.theta_elec_offset_rad < _2PI))
+    m->config.param.electrical_align_valid = 0u;
   if (m->config.param.pole_pairs == 0u)
   {
     m->config.param.pole_pairs = 1u;
@@ -358,7 +363,6 @@ void foc_init(motor_handle_t *m, const motor_config_t *config)
   memset(rt, 0, sizeof(*rt));
   rt->current_soft_speed_rad_s = 0.9f * MAX_VELOCITY_RAD_S;
   rt->shaft_hard_overspeed_enabled = true;
-  rt->electrical_align_done = false;
   foc_fsm_init(m);
 
   if (config != NULL)

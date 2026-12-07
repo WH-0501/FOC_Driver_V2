@@ -107,14 +107,14 @@ static void reset(void) {
   motor.config.param.phase_resistance=9;motor.config.param.inductance_d=0.01f;
   motor.config.param.inductance_q=0.02f;motor.config.param.flux_linkage=0.04f;
   motor.state.vbus_filtered=24;motor.state.theta_elec_rad=0.4f;
-  motor.current_offset_cal_done=true;runtime.electrical_align_done=true;
+  motor.current_offset_cal_done=true;motor.config.param.electrical_align_valid=true;
 }
 static void tick(void) { now+=50;foc_fsm_loop(&motor,true,dwt_get_ticks()); }
 static void lifecycle(void) {
   reset();
-  runtime.electrical_align_done=false;
+  motor.config.param.electrical_align_valid=false;
   assert(mc_start_calibration(MC_CAL_SEQUENCE)==ERR_ALIGIN_FAILED && !armed);
-  runtime.electrical_align_done=true; motor.current_offset_cal_done=false;
+  motor.config.param.electrical_align_valid=true; motor.current_offset_cal_done=false;
   assert(mc_start_calibration(MC_CAL_SEQUENCE)==ERR_OFFSET_CAL);
   motor.current_offset_cal_done=true;
   assert(mc_start_calibration(MC_CAL_SEQUENCE)==ERR_NONE && armed);
@@ -145,18 +145,28 @@ static void applied_voltage(float *alpha,float *beta) {
   *alpha=(2*a-b-c)*(24.f/(3*AT32_FOC_TIMER_ARR));
   *beta=(b-c)*(24.f/(sqrtf(3.f)*AT32_FOC_TIMER_ARR));
 }
-static void identification_and_wire(void) {
+static void identification_and_wire(bool reuse_alignment) {
   /* v1, RSLS, 300 mA, 3 V, 0.2 V, 200 Hz, 20 rad/s, 1 A, 30 rad/s */
-  const uint8_t start[16]={1,1,1,44,11,184,0,200,0,200,7,208,3,232,11,184};
+  const uint8_t start[17]={1,IDENT_RSLS,1,44,11,184,0,200,0,200,7,208,3,232,11,184,1};
+  const uint8_t len=reuse_alignment?17:16;
   const uint8_t version=1;
   float id=0,iq=0;
   reset();
+  if (reuse_alignment) {
+    motor.config.param.electrical_align_valid=0u;
+    wire_command(IDENT_CMD_CONTROL,start,16);
+    assert(response[1]==ERR_ALIGIN_FAILED && !armed);
+    motor.config.param.theta_elec_offset_rad=NAN;
+    wire_command(IDENT_CMD_CONTROL,start,17);
+    assert(response[1]==ERR_ALIGIN_FAILED && !armed);
+    motor.config.param.theta_elec_offset_rad=0.f;
+  }
   assert(!wire_command(0x90,start,16));
   wire_command(IDENT_CMD_CONTROL,start,1);assert(response[1]==ERR_PARAM&&!armed);
   encoder_cal=true;wire_command(IDENT_CMD_CONTROL,start,16);
   assert(response[1]==ERR_CALIBRATING&&!armed);encoder_cal=false;
   unsigned before=replies;
-  wire_command(IDENT_CMD_CONTROL,start,16);assert(replies==before && armed);
+  wire_command(IDENT_CMD_CONTROL,start,len);assert(replies==before && armed);
   mc_poll();assert(replies==before);
   for(unsigned k=0;k<100000 && foc_ident_active(&motor);k++) {
     float alpha,beta;applied_voltage(&alpha,&beta);
@@ -178,7 +188,7 @@ static void identification_and_wire(void) {
   assert(motor.config.param.phase_resistance==9);
   ident_config_t invalid;
   foc_ident_defaults(&motor,&invalid);invalid.injection_hz=NAN;
-  const mc_calibration_request_t request = {MC_CAL_SEQUENCE, CAL_ELEC_ALIGN_UD, &invalid};
+  const mc_calibration_request_t request = {MC_CAL_SEQUENCE, CAL_ELEC_ALIGN_UD, &invalid, reuse_alignment};
   assert(mc_request_calibration(&request,NULL,0)==ERR_PARAM);
   foc_ident_status_t unchanged=status();
   assert(unchanged.stage==IDENT_DONE && unchanged.result.valid==s.result.valid);
@@ -186,8 +196,9 @@ static void identification_and_wire(void) {
   motor.config.param.pole_pairs=6;assert(foc_ident_apply(&motor)==ERR_STATE);
   motor.config.param.pole_pairs=5;
   wire_command(IDENT_CMD_APPLY,&version,1);
-  assert(response[1]==0 && response[2]==IDENT_DONE && response[4]==1);
+  assert(response[1]==0 && response[2]==IDENT_DONE && response[4]==1u);
   assert(motor.config.param.phase_resistance==s.result.rs && motor.config.param.flux_linkage==0.04f);
+  assert(motor.config.param.electrical_align_valid==(reuse_alignment?0u:1u));
   wire_command(IDENT_CMD_STATUS,&version,1);
   uint32_t bits=(uint32_t)response[12]<<24|(uint32_t)response[13]<<16|(uint32_t)response[14]<<8|response[15];
   float rs;memcpy(&rs,&bits,4);assert(rs==s.result.rs);
@@ -309,10 +320,10 @@ static void deferred_replies(void) {
   assert(response[1]==ERR_FAULT_LATCHED && response[3]==IDENT_EXTERNAL);
 }
 static void fsm_requests_and_exit(void) {
-  reset();runtime.electrical_align_done=false;
+  reset();motor.config.param.electrical_align_valid=false;
   assert(mc_start_calibration(MC_CAL_RSLS)!=ERR_NONE);
   assert(motor.fsm==STATE_IDLE && !armed && !foc_ident_active(&motor));
-  runtime.electrical_align_done=true;
+  motor.config.param.electrical_align_valid=true;
   assert(mc_start_calibration(MC_CAL_RSLS)==ERR_NONE);
   assert(motor.fsm==STATE_IDENTIFICATION && armed && foc_ident_active(&motor));
   tick();assert(writes==1); /* FSM alone advances exactly one output per tick. */
@@ -476,7 +487,7 @@ static void restart_between_states(void) {
   foc_fsm_next_state(&motor,STATE_IDENTIFICATION);tick();
   assert(!armed && runtime.run_enable==MOTOR_RUN_OFF && motor.fsm==STATE_IDLE);
 }
-int main(void) { lifecycle();identification_and_wire();manual_restart();diagnostic_wire();full_rotation(0,false);
+int main(void) { lifecycle();identification_and_wire(false);identification_and_wire(true);manual_restart();diagnostic_wire();full_rotation(0,false);
   for(unsigned phase=IDENT_LD;phase<=IDENT_FLUX_SAMPLE;phase++){full_rotation(phase,false);full_rotation(phase,true);}
   invalid_pwm();deferred_replies();fsm_requests_and_exit();
   fsm_rsls_to_flux(IDENT_MOTION_NONE);

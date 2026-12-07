@@ -227,7 +227,7 @@ error_t mc_request_calibration(const mc_calibration_request_t *request,
       ident_mode_t mode = IDENT_RSLS;
       if (request->type == MC_CAL_FLUX) mode = IDENT_FLUX;
       if (request->type == MC_CAL_SEQUENCE) mode = IDENT_ALL;
-      err = foc_ident_prepare(m, mode, request->config);
+      err = foc_ident_prepare(m, mode, request->config, request->use_existing_alignment);
       entry = STATE_IDENTIFICATION;
       break;
     }
@@ -282,7 +282,7 @@ error_t mc_request_calibration(const mc_calibration_request_t *request,
 
 error_t mc_start_calibration(mc_calibration_type_t type)
 {
-  mc_calibration_request_t r = {type, CAL_ELEC_ALIGN_METHOD_DEFAULT, NULL};
+  mc_calibration_request_t r = {type, CAL_ELEC_ALIGN_METHOD_DEFAULT, NULL, false};
   return mc_request_calibration(&r, NULL, 0u);
 }
 
@@ -445,7 +445,7 @@ error_t mc_set_joint_origin(void)
 
 error_t mc_start_electrical_alignment(cal_elec_align_method_t method)
 {
-  mc_calibration_request_t r = {MC_CAL_ELECTRICAL_ALIGN, method, NULL};
+  mc_calibration_request_t r = {MC_CAL_ELECTRICAL_ALIGN, method, NULL, false};
   return mc_request_calibration(&r, NULL, 0u);
 }
 
@@ -548,6 +548,7 @@ error_t mc_kth71_cal_trigger(void)
     return ERR_SENSOR;
   }
 
+  motor_get_handler()->config.param.electrical_align_valid = 0u;
   s_kth71_cal.phase = MC_KTH71_CAL_PHASE_ANLC;
   s_kth71_cal.anlc_status = KTH71_ANLC_STATUS_RUNNING;
   s_kth71_cal.anlc_status_valid = 1u;

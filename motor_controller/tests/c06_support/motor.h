@@ -10,7 +10,6 @@ typedef struct {
   uint8_t outer_loop_skip;  /* Remaining inner ticks before the next outer update. */
   uint8_t fsm_enter_pending, fsm_active_state;
   volatile uint8_t run_enable;
-  bool electrical_align_done;
   bool align_ok,align_engaged,align_direction_flipped;
   float align_raw_elec_rad,align_raw_engage_rad,align_polarity_test_iq;
   float align_theta_before_rad,align_theta_after_rad;

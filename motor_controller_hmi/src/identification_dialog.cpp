@@ -12,7 +12,7 @@ IdentificationDialog::IdentificationDialog(Session &s,Version v,quint32 n,bool d
     setWindowTitle(QString("电机参数辨识 · Node %1%2").arg(n).arg(demo?" · DEMO 模拟":""));
     resize(820,760);
     auto layout=new QVBoxLayout(this);
-    auto intro=new QLabel("Rs / Ld / Lq / 永磁磁链\n先完成电角对齐，再在空载条件下辨识。目标和跳闸速度均为电机轴 rad/s。");
+    auto intro=new QLabel("Rs / Ld / Lq / 永磁磁链\n使用同一电机和接线的有效电角参数。磁链辨识要求空载旋转，速度单位为电机轴 rad/s。");
     intro->setWordWrap(true);layout->addWidget(intro);
     if(demo) { auto label=new QLabel("DEMO · 所有结果均为模拟值，不代表真实电机参数。");label->setObjectName("warning");layout->addWidget(label); }
     config_=new QGroupBox("辨识配置");auto grid=new QGridLayout(config_);
@@ -34,6 +34,12 @@ IdentificationDialog::IdentificationDialog(Session &s,Version v,quint32 n,bool d
     layout->addWidget(config_);
     safe_=new QCheckBox("已确认空载、允许转轴，测试电流及跳闸值符合电机额定能力");
     safe_->setObjectName("identSafe");layout->addWidget(safe_);connect(safe_,&QCheckBox::toggled,this,[this]{refresh();});
+    reuseAlignment_=new QCheckBox("确认沿用同一电机、相线及编码器的既有电角校准（仅本次）");
+    reuseAlignment_->setObjectName("identReuseAlignment");
+    reuseAlignment_->setEnabled(false);
+    layout->addWidget(reuseAlignment_);
+    connect(reuseAlignment_,&QCheckBox::toggled,this,[this]{refresh();});
+    connect(mode_,&QComboBox::currentIndexChanged,this,[this]{refresh();});
     auto controls=new QHBoxLayout;
     auto button=[&](const QString &text,const char *name,auto slot) {
         auto b=new QPushButton(text);b->setObjectName(name);controls->addWidget(b);connect(b,&QPushButton::clicked,this,slot);return b;
@@ -68,6 +74,8 @@ IdentificationDialog::IdentificationDialog(Session &s,Version v,quint32 n,bool d
     connect(&s,&Session::commandFailed,this,&IdentificationDialog::failed);
     connect(&s,&Session::connectionChanged,this,[this](bool connected,const QString &){
         known_=aligned_=eligible_=applied_=false;query_=operation_=alignment_=0;polling_=connected;
+        reuseAlignment_->setChecked(false);
+        reuseAlignment_->setEnabled(false);
         storage_->setText("连接发生变化，原应用/保存状态已失效。");
         message(connected?"连接已恢复，请重新查询并确认电角对齐。":"连接已断开，无法确认电机已停止；结果暂不可应用或保存。");
         if(connected)alignment_=session_.command(node_,0x53);refresh();
@@ -96,13 +104,23 @@ void IdentificationDialog::refresh() {
     bool active=known_&&identificationActive(status_["stage"].toInt());
     bool writable=link&&idleTelemetry()&&session_.selectedNode()==node_&&fresh()&&!active&&!operation_;
     auto error=validateIdentification(config());
-    start_->setEnabled(writable&&aligned_&&safe_->isChecked()&&error.isEmpty()&&!mayRun_);
-    start_->setToolTip(!error.isEmpty()?error:!aligned_?"先关闭此窗口，完成电角对齐后重新打开":"使用当前配置启动离线辨识");
+    const bool alignmentReady = aligned_ || (reuseAlignment_->isEnabled() && reuseAlignment_->isChecked());
+    start_->setEnabled(writable&&alignmentReady&&safe_->isChecked()&&error.isEmpty()&&!mayRun_);
+    start_->setToolTip(!error.isEmpty()?error:!alignmentReady?
+        "请确认既有电角校准，或先执行电角对齐并保存":"使用当前配置启动离线辨识");
     stop_->setEnabled(link);queryButton_->setEnabled(link&&(!operation_||operationCommand_==identControl)&&!query_);
     config_->setEnabled(!mayRun_&&!active&&!operation_);
     apply_->setEnabled(writable&&eligible_&&status_["stage"].toInt()==7&&status_["valid_mask"].toInt()!=0);
     save_->setEnabled(writable&&applied_&&sameResult(status_,appliedResult_));
-    if(known_&&!fresh())phase_->setText("状态已过期 · 等待设备确认，不能据此应用或保存");
+    if (known_ && !fresh()) {
+        const int stage = status_["stage"].toInt();
+        const int failedStage = status_["failed_stage"].toInt();
+        const QString name = stage == 8 && failedStage
+            ? QString("失败于 %1").arg(identificationStage(failedStage))
+            : identificationStage(stage);
+        phase_->setText(QString("最近确认 %1 · %2 s · 状态已过期")
+            .arg(name).arg(status_["elapsed_ms"].toDouble()/1000,0,'f',2));
+    }
 }
 void IdentificationDialog::query() {
     if(!session_.connected()||session_.upgrading()||version_!=Version::V2||!node_||query_||(operation_&&operationCommand_!=identControl))return;
@@ -111,9 +129,11 @@ void IdentificationDialog::query() {
 void IdentificationDialog::start() {
     refresh();if(!start_->isEnabled())return;
     QByteArray p;
-    try{p=identificationStart(mode_->currentData().toInt(),config());}
+    try{p=identificationStart(mode_->currentData().toInt(),config(),
+                             !aligned_ && reuseAlignment_->isChecked());}
     catch(const std::exception &e){message(QString::fromUtf8(e.what()));return;}
     query_=0;known_=eligible_=applied_=false;mayRun_=true;runMode_=mode_->currentData().toInt();
+    reuseAlignment_->setChecked(false);
     for(int i=0;i<5;++i)results_->item(i,1)->setText("—");
     storage_->setText("本轮结果尚未产生；原设备参数保持不变。");
     operationCommand_=identControl;operationAction_=1;
@@ -142,7 +162,7 @@ void IdentificationDialog::save() {
 void IdentificationDialog::acceptStatus(const QJsonObject &o) {
     int old=status_["stage"].toInt(-1),stage=o["stage"].toInt(),mask=o["valid_mask"].toInt();
     if(applied_&&!sameResult(o,appliedResult_)){applied_=false;storage_->setText("设备结果已变化，需要重新应用。");}
-    status_=o;known_=true;lastStatus_.restart();
+    status_=o;known_=true;lastStatus_.start();
     mayRun_=identificationActive(stage);
     if(stage==0||stage==8||stage==9)eligible_=false;
     if(stage==7&&mask!=(runMode_==3?3:runMode_==1?1:2))eligible_=false;
@@ -207,9 +227,30 @@ void IdentificationDialog::acceptStatus(const QJsonObject &o) {
 }
 void IdentificationDialog::replied(quint64 token,quint32 n,int cmd,const QJsonObject &o) {
     if(n!=node_||!token)return;
-    if(token==alignment_&&cmd==0x53){alignment_=0;aligned_=o["valid"].toBool()&&o["aligned"].toBool();
-        if(!aligned_)message("设备未确认电角对齐。请关闭此窗口，先完成电角对齐。");refresh();return;}
-    if(token==query_&&cmd==identStatus){query_=0;if(o["valid"].toBool()&&o["ok"].toBool())acceptStatus(o);else {known_=false;message(o["message"].toString());}refresh();return;}
+    if (token==alignment_ && cmd==0x53) {
+        alignment_=0;
+        const int direction=o["direction"].toInt();
+        const double offset=o["electrical_offset"].toDouble(-1.0);
+        const bool reference=o["valid"].toBool() && o["pole_pairs"].toInt()>0 &&
+            (direction==1 || direction==-1) && offset>=0 && offset<6.283186;
+        aligned_=reference && o["aligned"].toBool();
+        reuseAlignment_->setChecked(false);
+        reuseAlignment_->setEnabled(reference && !aligned_);
+        if (!aligned_)
+            message("设备未报告有效电角校准。若电角参数已在同一电机、相线和编码器上确认，可勾选沿用；否则先完成电角对齐。");
+        refresh();
+        return;
+    }
+    if (token==query_ && cmd==identStatus) {
+        if (!o["valid"].toBool() || !o["ok"].toBool()) {
+            failed(token,o["message"].toString());
+            return;
+        }
+        query_=0;
+        acceptStatus(o);
+        refresh();
+        return;
+    }
     if(token!=operation_||cmd!=operationCommand_)return;
     operation_=0;
     if(!o["valid"].toBool()||!o["ok"].toBool()) {
@@ -231,8 +272,20 @@ void IdentificationDialog::replied(quint64 token,quint32 n,int cmd,const QJsonOb
 }
 void IdentificationDialog::failed(quint64 token,const QString &why) {
     if(token!=query_&&token!=operation_&&token!=alignment_)return;
-    if(token==alignment_){alignment_=0;aligned_=false;}
-    if(token==query_){query_=0;known_=false;polling_=false;}
+    if(token==alignment_){alignment_=0;aligned_=false;reuseAlignment_->setChecked(false);reuseAlignment_->setEnabled(false);}
+    if (token==query_) {
+        query_=0;
+        // After a known status, retry the read once. Another miss waits for
+        // the user to query again.
+        polling_=known_ && lastStatus_.isValid();
+        lastStatus_.invalidate();
+        if (!known_) {
+            phase_->setText("设备状态未知 · 等待重新查询确认");
+            message(why+"\n可重新查询或请求停止。");
+        }
+        refresh();
+        return;
+    }
     if(token==operation_){operation_=0;applied_=false;known_=false;eligible_=false;polling_=false;}
     if(!known_)phase_->setText("设备状态未知 · 等待重新查询确认");
     message(why+"\n请检查固件是否支持参数辨识及通信状态；可重新查询或请求停止，不能把超时视为成功。");refresh();

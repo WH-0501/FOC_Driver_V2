@@ -9,11 +9,16 @@
 #include <string.h>
 
 #define MOTOR_CONFIG_BLOB_MAGIC   (0x4D434647u) /* 'MCFG' */
-#define MOTOR_CONFIG_BLOB_VERSION (4u)
+#define MOTOR_CONFIG_BLOB_VERSION (5u)
+#define MOTOR_CONFIG_COMMITTED_VERSION (4u)
 #define MOTOR_CONFIG_COMMIT (0x43464734u)
 #define MOTOR_CONFIG_BLOB_VERSION_V2 (2u)
 #define MOTOR_CONFIG_BLOB_VERSION_V1 (1u)
 #define MOTOR_CONFIG_V1_PAYLOAD_LEN ((uint16_t)offsetof(motor_config_t, mit))
+
+/* Preserve the V4 payload and EEPROM/Flash slot layout. */
+typedef char motor_param_layout_check[(sizeof(motor_param_t) == 36u &&
+                                      offsetof(motor_param_t, gear_ratio) == 20u) ? 1 : -1];
 
 typedef struct
 {
@@ -49,8 +54,8 @@ static uint32_t motor_config_checksum32(const uint8_t *data, uint32_t len)
   return hash;
 }
 
-/* Validate lengths before touching payload bytes. V1--V3 retain their original
- * payload-only checksum; V4 also protects version, length and generation. */
+/* V1--V3 retain their payload-only checksum. V4 and later also protect the
+ * version, length and generation. */
 static uint32_t record_checksum(const uint8_t *buf, uint32_t payload_len, bool v4)
 {
   uint32_t h = motor_config_checksum32(buf + 12u, payload_len);
@@ -74,13 +79,13 @@ bool motor_config_record_info(const uint8_t *buf, uint32_t len, uint32_t *genera
   } else if (h.version >= 2u && h.version <= MOTOR_CONFIG_BLOB_VERSION) {
     if (h.payload_len != sizeof(motor_config_t)) return false;
   } else return false;
-  if (h.version == MOTOR_CONFIG_BLOB_VERSION) {
+  if (h.version >= MOTOR_CONFIG_COMMITTED_VERSION) {
     if (len < MOTOR_CONFIG_RECORD_SIZE) return false;
     memcpy(&seq, buf + 12u + h.payload_len, 4u);
     memcpy(&commit, buf + 16u + h.payload_len, 4u);
     if (commit != MOTOR_CONFIG_COMMIT) return false;
   }
-  if (h.checksum != record_checksum(buf, h.payload_len, h.version == MOTOR_CONFIG_BLOB_VERSION)) return false;
+  if (h.checksum != record_checksum(buf, h.payload_len, h.version >= MOTOR_CONFIG_COMMITTED_VERSION)) return false;
   if (generation) *generation = seq;
   return true;
 }
@@ -108,6 +113,9 @@ static bool motor_config_blob_parse(const motor_config_blob_t *blob, motor_confi
     motor_config_set_defaults(config);
     memcpy(config, blob->payload, MOTOR_CONFIG_V1_PAYLOAD_LEN);
   } else memcpy(config, blob->payload, sizeof(*config));
+  /* The corresponding bytes were padding before V5. */
+  if (blob->header.version < MOTOR_CONFIG_BLOB_VERSION)
+    config->param.electrical_align_valid = 0u;
   if (blob->header.version == MOTOR_CONFIG_BLOB_VERSION_V2) {
     config->pid.id.ki /= FOC_PID_CUR_KI_SCALE;
     config->pid.iq.ki /= FOC_PID_CUR_KI_SCALE;

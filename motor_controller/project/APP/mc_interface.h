@@ -45,6 +45,7 @@ typedef struct {
   mc_calibration_type_t type;
   cal_elec_align_method_t method;
   const ident_config_t *config;
+  bool use_existing_alignment; /* Explicitly confirmed for this request only. */
 } mc_calibration_request_t;
 
 typedef struct {

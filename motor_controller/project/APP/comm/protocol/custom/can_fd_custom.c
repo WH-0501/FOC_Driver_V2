@@ -562,9 +562,10 @@ static void handle_identification(motor_handle_t *m, uint8_t cmd, const uint8_t 
       if (mc_stop_identification()) return; /* The accepted request owns completion. */
     } else if (p[1] > IDENT_ALL || (len != 2u && len < 16u)) err = ERR_PARAM;
     else {
-      mc_calibration_request_t r = {MC_CAL_RSLS, CAL_ELEC_ALIGN_UD, NULL};
+      mc_calibration_request_t r = {MC_CAL_RSLS, CAL_ELEC_ALIGN_UD, NULL, false};
       ident_config_t c;
       r.type = p[1] == IDENT_ALL ? MC_CAL_SEQUENCE : p[1] == IDENT_FLUX ? MC_CAL_FLUX : MC_CAL_RSLS;
+      r.use_existing_alignment = len >= 17u && (p[16] & 1u);
       if (len >= 16u) {
         c.current_a = can_fd_codec_read_u16_be(p+2)*0.001f; c.voltage_v = can_fd_codec_read_u16_be(p+4)*0.001f;
         c.injection_v = can_fd_codec_read_u16_be(p+6)*0.001f; c.injection_hz = (float)can_fd_codec_read_u16_be(p+8);
@@ -927,7 +928,6 @@ static void can_fd_custom_handle_command(uint8_t cmd, const uint8_t *payload, ui
 
     case CAN_FD_CMD_GET_MOTOR_PARAM:
     {
-      motor_runtime_t *rt = motor_runtime(m);
       uint8_t mp_reply[CAN_FD_MOTOR_PARAM_REPLY_LEN];
       float gear_ratio;
       uint16_t gear_x1000;
@@ -956,7 +956,7 @@ static void can_fd_custom_handle_command(uint8_t cmd, const uint8_t *payload, ui
         cpr_u16 = 65535u;
       }
       can_fd_codec_write_u16_be(&mp_reply[12], cpr_u16);
-      if ((rt != NULL) && (rt->electrical_align_done != 0))
+      if (m->config.param.electrical_align_valid == 1u)
       {
         mp_reply[14] |= CAN_FD_MOTOR_PARAM_FLAG_ALIGN_DONE;
       }
@@ -1003,7 +1003,7 @@ static void can_fd_custom_handle_command(uint8_t cmd, const uint8_t *payload, ui
 
     case CAN_FD_CMD_ALIGN_ELECTRIC_ANGLE: {
       cal_alignment_result_t r = {ERR_NONE};
-      mc_calibration_request_t request = {MC_CAL_ELECTRICAL_ALIGN, CAL_ELEC_ALIGN_UD, NULL};
+      mc_calibration_request_t request = {MC_CAL_ELECTRICAL_ALIGN, CAL_ELEC_ALIGN_UD, NULL, false};
       r.method = payload_len ? payload[0] : (uint8_t)CAL_ELEC_ALIGN_METHOD_DEFAULT;
       if (r.method == 0xFFu) {
         if (!mc_alignment_result(&r)) break;
@@ -1017,7 +1017,7 @@ static void can_fd_custom_handle_command(uint8_t cmd, const uint8_t *payload, ui
     }
     case CAN_FD_CMD_VERIFY_ELECTRICAL: {
       uint16_t session = payload_len >= 3u ? can_fd_codec_read_u16_be(payload+1) : 0u;
-      mc_calibration_request_t request = {MC_CAL_ELECTRICAL_VERIFY, CAL_ELEC_ALIGN_UD, NULL};
+      mc_calibration_request_t request = {MC_CAL_ELECTRICAL_VERIFY, CAL_ELEC_ALIGN_UD, NULL, false};
       result = payload_len == 3u && payload[0] == 1u ?
           mc_request_calibration(&request, can_fd_custom_calibration_event, session) : ERR_PARAM;
       if (result != ERR_NONE && !reply_verification(result, session, 0u, 0.0f))

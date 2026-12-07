@@ -29,7 +29,7 @@ class IdentificationDialog : public QDialog {
     QElapsedTimer lastStatus_;
     QComboBox *mode_;
     std::array<QDoubleSpinBox*,7> values_{};
-    QCheckBox *safe_;
+    QCheckBox *safe_, *reuseAlignment_;
     QGroupBox *config_;
     QLabel *phase_, *message_, *storage_;
     QProgressBar *progress_;

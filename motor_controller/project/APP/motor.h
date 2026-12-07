@@ -29,7 +29,6 @@ typedef struct
   uint8_t outer_loop_skip;      ///< 外环跳过计数，用于控制外环周期
   uint8_t fsm_enter_pending;   ///< FSM 请求待执行（含同一拍内退出再进入）
   uint8_t fsm_active_state;    ///< FSM 已执行进入动作的状态
-  bool electrical_align_done;   ///< 电气对齐完成标志
   float align_theta_before_rad; ///< 对齐前电角（调试用）
   float align_theta_after_rad;  ///< 对齐锁定后电角（调试用，应≈align_angle）
   float align_raw_engage_rad;   ///< 转子吸合采样 raw 电角（未减 offset）

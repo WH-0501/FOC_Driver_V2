@@ -17,7 +17,8 @@ static unsigned ident_calls;
 bool foc_ident_active(const motor_handle_t *m) { (void)m; return ident_running; }
 bool foc_ident_run_isr(motor_handle_t *m) { (void)m; ++ident_calls; ident_running=false; return false; }
 bool mc_kth71_cal_active(void) { return false; }
-error_t foc_ident_prepare(motor_handle_t *m,ident_mode_t mode,const ident_config_t *cfg) {
+error_t foc_ident_prepare(motor_handle_t *m,ident_mode_t mode,const ident_config_t *cfg,bool use_existing_alignment) {
+  (void)use_existing_alignment;
   (void)m; (void)mode; (void)cfg; assert(0); return ERR_NOT_IMPL;
 }
 bool foc_ident_begin(motor_handle_t *m) { (void)m;assert(0);return false; }
