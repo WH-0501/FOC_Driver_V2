@@ -22,7 +22,7 @@ static error_t completion_error;
 static bool finite_f(float x) { return x >= -FLT_MAX && x <= FLT_MAX; }
 
 void foc_ident_defaults(motor_handle_t *m, ident_config_t *c) {
-  static const ident_config_t defaults = {0.3f, 3.0f, 0.2f, 200.0f, 20.0f, 1.0f, 30.0f};
+  static const ident_config_t defaults = {0.3f, 3.0f, 0.2f, 400.0f, 20.0f, 1.0f, 30.0f};
   /* Conservative starting values, still subject to every configured limit. */
   (void)m;
   *c = defaults;

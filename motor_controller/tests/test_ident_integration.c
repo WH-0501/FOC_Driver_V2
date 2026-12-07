@@ -370,6 +370,14 @@ static void fsm_rsls_to_flux(ident_motion_kind_t motion) {
       unsigned before=writes;
       if (motion==IDENT_MOTION_STATIC_TRAVEL) motor.state.shaft.position_rad=.025f;
       else motor.state.shaft.velocity_rad_s=motion==IDENT_MOTION_STATIC_SPEED ? 1.25f : 30.f;
+      if (motion==IDENT_MOTION_STATIC_SPEED) {
+        for (unsigned i=0;i<39u;i++) {
+          tick();
+          assert(armed && motor.fsm==STATE_IDENTIFICATION);
+        }
+        assert(writes==before+39u);
+        before=writes;
+      }
       tick();
       foc_ident_status_t failed=status();
       float value=motion==IDENT_MOTION_STATIC_TRAVEL ? .125f :

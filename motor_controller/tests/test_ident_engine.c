@@ -31,7 +31,12 @@ static void simulate(float r, float ld, float lq, float flux, ident_mode_t mode,
     if(ripple>0)s.id=roundf(s.id/0.002246f)*0.002246f; /* board-scale ADC quantization */
     s.iq=iq; s.speed=w+(e.stage>=IDENT_SPIN && k%1000==0?speed_spike:0); s.position=pos;
     s.phase_peak=sqrtf(id*id+iq*iq); s.vd=u.vd; s.vq=u.vq;
+    ident_stage_t phase = e.stage;
     previous=u; u=ident_engine_step(&e,&s);
+    if (phase == IDENT_RS_HIGH && e.stage == IDENT_LD) {
+      assert(fabsf(u.vd-previous.vd) < .01f && u.vd > 0 && u.vq == 0);
+      assert(u.vd == e.vd_int);
+    }
   }
   printf("mode=%d stage=%d error=%d R=%g Ld=%g Lq=%g flux=%g\n",mode,e.stage,e.error,
           e.result.rs,e.result.ld,e.result.lq,e.result.flux);

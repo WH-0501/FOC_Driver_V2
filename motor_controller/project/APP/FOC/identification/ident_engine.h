@@ -63,6 +63,7 @@ typedef struct {
   ident_error_t error;
   ident_mode_t mode;
   uint32_t tick, total, period, n, dc_period, dc_tick;
+  uint16_t static_speed_samples, static_speed_trip_samples;
   float dt, pole_pairs, origin, vd_int, vq_int;
   float sum_i, sum_v, sum_i2, l_first, sum_s, sum_c, sum_vs, sum_vc;
   float low_i, low_v, amplitude, first_iq, flux_num, flux_den;

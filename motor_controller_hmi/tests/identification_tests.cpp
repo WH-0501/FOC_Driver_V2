@@ -100,7 +100,7 @@ class IdentificationTests : public QObject {
         }
     }
     void wireAndValidation() {
-        QCOMPARE(identificationStart(3,{}),QByteArray::fromHex("0103012c0bb800c800c807d003e80bb8"));
+        QCOMPARE(identificationStart(3,{}),QByteArray::fromHex("0103012c0bb800c8019007d003e80bb8"));
         auto c=IdentificationConfig{};c.currentTrip=.4;QVERIFY(!validateIdentification(c).isEmpty());
         QVERIFY_EXCEPTION_THROWN(identificationStart(3,c),std::invalid_argument);
         c={};c.injection=4;QVERIFY(!validateIdentification(c).isEmpty());

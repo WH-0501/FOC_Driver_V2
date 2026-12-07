@@ -21,7 +21,9 @@ IdentificationDialog::IdentificationDialog(Session &s,Version v,quint32 n,bool d
     mode_->setCurrentIndex(mode_->findData(mode));grid->addWidget(new QLabel("模式"),0,0);grid->addWidget(mode_,0,1,1,3);
     const QStringList labels={"测试电流 A","电压上限 V","注入峰值 V","注入频率 Hz","目标轴速 rad/s","电流跳闸 A","轴速跳闸 rad/s"};
     const QStringList names={"identCurrent","identVoltage","identInjection","identFrequency","identSpeed","identCurrentTrip","identSpeedTrip"};
-    const double initial[]={.3,3,.2,200,20,1,30};
+    const IdentificationConfig defaults;
+    const double initial[]={defaults.current,defaults.voltage,defaults.injection,defaults.frequency,
+                            defaults.speed,defaults.currentTrip,defaults.speedTrip};
     const double low[]={.02,.05,.01,20,2,.03,2.5};
     const double high[]={43.69,65.535,65.535,1000,200,65.535,300};
     for(int i=0;i<7;++i) {

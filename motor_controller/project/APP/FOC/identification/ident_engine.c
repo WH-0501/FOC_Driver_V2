@@ -41,6 +41,7 @@ bool ident_engine_start(ident_engine_t *e, const ident_config_t *c, ident_mode_t
   e->cfg = *c; e->mode = mode; e->dt = dt; e->pole_pairs = (float)pp; e->origin = pos;
   e->period = (uint32_t)(1.0f / (dt * c->injection_hz) + 0.5f);
   e->dc_period = (uint32_t)(0.01f / dt + 0.5f);
+  e->static_speed_trip_samples = (uint16_t)(0.002f / dt + 0.5f);
   if (mode == IDENT_FLUX) e->result = *seed;
   e->result.valid = 0;
   stage(e, mode == IDENT_FLUX ? IDENT_SPIN : IDENT_RS_LOW);
@@ -77,19 +78,20 @@ static void finish_rs(ident_engine_t *e) {
 }
 static void finish_l(ident_engine_t *e, bool last) {
   float n = (float)e->n;
-  float i2 = 4.0f*(e->sum_s*e->sum_s + e->sum_c*e->sum_c)/(n*n);
-  float v2 = 4.0f*(e->sum_vs*e->sum_vs + e->sum_vc*e->sum_vc)/(n*n);
-  float z2, l, omega = PI2/(e->dt*(float)e->period);
+  float n2 = n*n;
+  float i2 = e->sum_s*e->sum_s + e->sum_c*e->sum_c;
+  float v2 = e->sum_vs*e->sum_vs + e->sum_vc*e->sum_vc;
   /* Paired voltage/current phasors share the sample reference. Common timing
-   * rotation cancels in the magnitude ratio; do not gate on out-of-band noise. */
-  if (!(i2 > 0.000025f) || !(v2 > 0.00000001f)) {
+   * rotation and amplitude normalization both cancel in the magnitude ratio. */
+  if (!(i2 > (0.25f*0.000025f)*n2) || !(v2 > (0.25f*0.00000001f)*n2)) {
     ident_engine_abort(e, IDENT_L_SIGNAL); return;
   }
-  z2 = v2/i2;
-  if (!(z2 > 1.04f*e->result.rs*e->result.rs)) {
+  float z2 = v2/i2;
+  float r2 = e->result.rs*e->result.rs;
+  if (!(z2 > 1.04f*r2)) {
     ident_engine_abort(e, IDENT_L_REACTIVE); return;
   }
-  l = sqrtf(z2-e->result.rs*e->result.rs)/omega;
+  float l = sqrtf(z2-r2)*(e->dt*(float)e->period*(1.0f/PI2));
   if (!range(l, 0.0000001f, 1)) { ident_engine_abort(e, IDENT_L_REACTIVE); return; }
   if (!last) {
     e->l_first = l; e->n = 0;
@@ -130,8 +132,12 @@ ident_output_t ident_engine_step(ident_engine_t *e, const ident_sample_t *s) {
     if (travel > 0.12f) {
       motion_kind = IDENT_MOTION_STATIC_TRAVEL;
       motion_value = travel;
-    } else if (speed > 1.0f) {
-      motion_kind = IDENT_MOTION_STATIC_SPEED;
+    } else {
+      /* Encoder count steps can briefly exceed the stationary quality limit.
+       * Confirm sustained speed; hard speed and travel still trip immediately. */
+      e->static_speed_samples = speed > 1.0f ? e->static_speed_samples + 1u : 0u;
+      if (e->static_speed_samples >= e->static_speed_trip_samples)
+        motion_kind = IDENT_MOTION_STATIC_SPEED;
     }
   }
   if (motion_kind != IDENT_MOTION_NONE) {
@@ -160,7 +166,11 @@ ident_output_t ident_engine_step(ident_engine_t *e, const ident_sample_t *s) {
         if (++e->n >= 20u) {
           ident_stage_t previous = e->stage;
           finish_rs(e);
-          if (e->stage != previous) { out.vd = 0; return out; }
+          if (e->stage != previous) {
+            if (e->stage == IDENT_LD) e->vd_int = out.vd;
+            else out.vd = 0;
+            return out;
+          }
         }
       }
     }
@@ -177,8 +187,15 @@ ident_output_t ident_engine_step(ident_engine_t *e, const ident_sample_t *s) {
       e->sum_vs += v*sn; e->sum_vc += v*cs;
       e->n++;
     }
-    if (e->stage == IDENT_LD) out.vd = e->amplitude*sn;
-    else out.vq = e->amplitude*sn;
+    if (e->stage == IDENT_LD) {
+      out.vd = e->amplitude*sn;
+      /* Fade the final Rs voltage into the sine within the settling window. */
+      uint32_t ramp_ticks = 8u*e->period;
+      if (e->tick < ramp_ticks) {
+        float blend = (float)e->tick/(float)ramp_ticks;
+        out.vd = e->vd_int + blend*(out.vd-e->vd_int);
+      }
+    } else out.vq = e->amplitude*sn;
     if (e->n >= 32u*e->period) {
       ident_stage_t previous = e->stage;
       finish_l(e, e->tick + 1u >= 96u*e->period);

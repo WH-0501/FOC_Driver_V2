@@ -55,6 +55,74 @@ static void inductance(void) {
     assert(!e.result.valid && u.vd==0 && u.vq==0);
   }
 }
+static void ld_window_sensitivity(void) {
+  const float rs = 3.76015f, ld = 0.00075f;
+  for (unsigned frequency = 200; frequency <= 400; frequency += 200) {
+    ident_engine_t e = start(IDENT_LD, (float)frequency);
+    e.result.rs = rs;
+    float x = TAU*ld/(e.period*e.dt);
+    float current = 0.2f/hypotf(rs,x);
+    float lag = atan2f(x,rs);
+    for (unsigned tick = 0; e.stage == IDENT_LD; tick++) {
+      float angle = TAU*(tick % e.period)/(float)e.period;
+      /* A 1% fundamental current change in only the second window. */
+      float gain = tick >= 64u*e.period ? 1.01f : 1.0f;
+      ident_sample_t sample = {0};
+      sample.id = gain*current*sinf(angle-lag);
+      sample.vd = 0.2f*sinf(angle);
+      ident_engine_step(&e, &sample);
+      assert(tick < 96u*e.period);
+    }
+    if (frequency == 200u) {
+      assert(e.stage == IDENT_FAILED && e.error == IDENT_L_UNSTABLE);
+    } else {
+      assert(e.stage == IDENT_LQ && e.error == IDENT_OK);
+      assert(fabsf(e.result.ld-ld) < 0.03f*ld);
+    }
+    assert(e.result.valid == 0);
+  }
+}
+static void ld_transition(void) {
+  ident_engine_t e = start(IDENT_LD, 200);
+  ident_sample_t sample = {0};
+  e.vd_int = 1.165f;
+  unsigned ramp_ticks = 8u*e.period;
+  for (unsigned tick = 0; tick <= ramp_ticks+1u; tick++) {
+    ident_output_t u = ident_engine_step(&e, &sample);
+    float sine = e.amplitude*sinf(TAU*(tick % e.period)/(float)e.period);
+    float blend = fminf((float)tick/(float)ramp_ticks,1.0f);
+    assert(fabsf(u.vd-((1.0f-blend)*e.vd_int+blend*sine)) < .0001f);
+    assert(u.vq == 0 && e.n == 0 && e.stage == IDENT_LD);
+  }
+  const float count_rad = TAU/8192.0f;
+  const float speed_period = 5.0f*e.dt;
+  const float alpha = speed_period/(speed_period+1.0f/(TAU*300.0f));
+  sample.position = 2.0f*count_rad;
+  for (unsigned tick = 0; tick < 25u; tick++) {
+    if (tick % 5u == 0) {
+      float raw_speed = tick == 0 ? 2.0f*count_rad/speed_period : 0.0f;
+      sample.speed += alpha*(raw_speed-sample.speed);
+    }
+    ident_engine_step(&e, &sample);
+    assert(e.stage == IDENT_LD);
+  }
+  /* Two over-limit intervals separated by an in-limit sample do not add up. */
+  for (unsigned attempt = 0; attempt < 2u; attempt++) {
+    sample.speed = 1.291244f;
+    for (unsigned tick = 0; tick < 39u; tick++) {
+      ident_engine_step(&e, &sample);
+      assert(e.stage == IDENT_LD);
+    }
+    if (!attempt) {
+      sample.speed = 0;
+      ident_engine_step(&e, &sample);
+    }
+  }
+  ident_output_t u = ident_engine_step(&e, &sample);
+  assert(e.error == IDENT_MOTION && e.diagnostic.motion_kind == IDENT_MOTION_STATIC_SPEED);
+  assert(e.diagnostic.motion_value == sample.speed);
+  assert(u.vd == 0 && u.vq == 0);
+}
 static void flux(void) {
   ident_engine_t e=start(IDENT_SPIN,200);e.mode=IDENT_FLUX;e.tick=60000;
   ident_output_t u={0};ident_sample_t s={0};unsigned ticks=0;
@@ -120,7 +188,7 @@ static void abort_all_stages(void) {
 }
 int main(void) {
   abort_all_stages();
-  inductance();flux();
-  puts("PASS Ld/Lq integer windows, delay/noise/DC rejection, weak/reactive/drift failures; flux boundary/PI continuity, speed spikes, saturation, integral endpoint and instantaneous trips");
+  inductance();ld_window_sensitivity();ld_transition();flux();
+  puts("PASS Ld/Lq transition, encoder speed spike and sustained motion, integer windows and rejection; flux continuity, saturation, integral endpoint and instantaneous trips");
   return 0;
 }
