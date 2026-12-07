@@ -68,6 +68,17 @@ QJsonObject identificationResponse(const QByteArray &p) {
             o[diagnosticKeys[i]]=v;
         }
     }
+    // Legacy 48-byte CAN frames have zero padding here.
+    if (error == 3 && quint8(p[7]) == 1 && p.size() >= 46 && quint8(p[41]) == 1) {
+        const int kind = quint8(p[40]);
+        const quint32 bits = qFromBigEndian<quint32>(p.constData()+42);
+        float value;
+        std::memcpy(&value, &bits, sizeof(value));
+        if (kind >= 1 && kind <= 3 && std::isfinite(value) && value > 0) {
+            o["motion_kind"] = kind;
+            o["motion_value"] = value;
+        }
+    }
     return o;
 }
 }

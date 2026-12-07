@@ -120,10 +120,25 @@ ident_output_t ident_engine_step(ident_engine_t *e, const ident_sample_t *s) {
   if (s->phase_peak >= e->cfg.current_trip_a ||
       s->id*s->id + s->iq*s->iq >= e->cfg.current_trip_a*e->cfg.current_trip_a)
     return fail(e, IDENT_CURRENT);
-  if (fabsf(s->speed) >= e->cfg.speed_trip_rad_s) return fail(e, IDENT_MOTION);
-  if (e->stage <= IDENT_LQ &&
-      (fabsf(s->position-e->origin)*e->pole_pairs > 0.12f || fabsf(s->speed) > 1.0f))
+  float speed = fabsf(s->speed);
+  float motion_value = speed;
+  ident_motion_kind_t motion_kind = IDENT_MOTION_NONE;
+  if (speed >= e->cfg.speed_trip_rad_s) {
+    motion_kind = IDENT_MOTION_SPEED_TRIP;
+  } else if (e->stage <= IDENT_LQ) {
+    float travel = fabsf(s->position - e->origin) * e->pole_pairs;
+    if (travel > 0.12f) {
+      motion_kind = IDENT_MOTION_STATIC_TRAVEL;
+      motion_value = travel;
+    } else if (speed > 1.0f) {
+      motion_kind = IDENT_MOTION_STATIC_SPEED;
+    }
+  }
+  if (motion_kind != IDENT_MOTION_NONE) {
+    e->diagnostic.motion_kind = (uint8_t)motion_kind;
+    e->diagnostic.motion_value = motion_value;
     return fail(e, IDENT_MOTION);
+  }
   if (++e->total * e->dt > 30.0f) return fail(e, IDENT_TIMEOUT);
   time = (float)e->tick * e->dt;
   if (e->stage == IDENT_RS_LOW || e->stage == IDENT_RS_HIGH) {

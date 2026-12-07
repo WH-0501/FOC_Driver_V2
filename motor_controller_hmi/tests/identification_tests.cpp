@@ -8,6 +8,7 @@ using namespace mt;
 struct Probe {
     std::atomic<int> starts{0},stops{0},applies{0},saves{0};
     std::atomic<bool> rsFailure{false},legacy{false},holdStart{false},saveFailure{false},noTelemetry{false},wrongNode{false};
+    std::atomic<int> ldMotion{0}; // 1 detailed reply, 2 legacy reply
 };
 class ProbeBackend : public CanBackend {
     std::unique_ptr<CanBackend> demo_=createBackend(Connection{});
@@ -37,6 +38,15 @@ class ProbeBackend : public CanBackend {
                     qToBigEndian<quint32>(3000,p.data()+8);
                     const float values[]={.12f,.003f,3.f};
                     for(int i=0;i<3;++i){quint32 b;memcpy(&b,&values[i],4);qToBigEndian(b,p.data()+28+4*i);}
+                    f.bytes=pack(quint8(f.bytes[0]),quint8(c),p);
+                }
+                if(probe_->ldMotion && (c==identControl||c==identStatus) && f.bytes.size()>4 && f.bytes[4]==7) {
+                    QByteArray p(46,0);p[0]=1;p[1]=c==identControl?9:0;p[2]=8;p[3]=3;p[5]=3;p[6]=2;p[7]=1;
+                    qToBigEndian<quint32>(2000,p.data()+8);
+                    qToBigEndian<quint32>(0x3fc00000,p.data()+12); // Rs = 1.5 ohm
+                    p[40]=2;p[41]=1;
+                    qToBigEndian<quint32>(0x3e000000,p.data()+42); // travel = 0.125 electrical rad
+                    if (probe_->ldMotion==2) p.resize(40);
                     f.bytes=pack(quint8(f.bytes[0]),quint8(c),p);
                 }
                 if(probe_->wrongNode)f.node=2;
@@ -144,6 +154,27 @@ class IdentificationTests : public QObject {
         const auto preview=qEnvironmentVariable("MOTORTUNE_IDENT_PREVIEW");if(!preview.isEmpty())QVERIFY(d.grab().save(preview));
         // Changing selection never retargets an existing dialog or leaves Apply enabled.
         s.selectNode(2);QTest::qWait(150);QVERIFY(!apply->isEnabled());QVERIFY(!save->isEnabled());
+        d.reject();s.shutdown();QVERIFY(s.wait(3000));
+    }
+    void ldMotionDisplaysPartialRs_data() {
+        QTest::addColumn<int>("reply");
+        QTest::addColumn<QString>("reason");
+        QTest::newRow("detailed") << 1 << QString("0.125 rad 超过 0.12 rad");
+        QTest::newRow("legacy") << 2 << QString("转速或静止阶段位移超限");
+    }
+    void ldMotionDisplaysPartialRs() {
+        QFETCH(int,reply);
+        QFETCH(QString,reason);
+        auto p=std::make_shared<Probe>();p->ldMotion=reply;Session s(nullptr,factory(p));open(s);
+        IdentificationDialog d(s,Version::V2,1,true,nullptr,1);d.show();
+        d.findChild<QCheckBox*>("identSafe")->setChecked(true);
+        QTRY_VERIFY(button(d,"identStart")->isEnabled());button(d,"identStart")->click();
+        auto message=d.findChild<QLabel*>("identMessage");
+        QTRY_VERIFY_WITH_TIMEOUT(message->text().contains(reason),5000);
+        auto results=d.findChild<QTableWidget*>("identResults");
+        QCOMPARE(results->item(0,1)->text(),QString("1.5（仅供诊断）"));
+        for (int i=1;i<5;++i) QCOMPARE(results->item(i,1)->text(),QString("—"));
+        QVERIFY(!button(d,"identApply")->isEnabled());QVERIFY(!button(d,"identSave")->isEnabled());
         d.reject();s.shutdown();QVERIFY(s.wait(3000));
     }
     void stopPreemptsPendingStartAndCloseDisables() {

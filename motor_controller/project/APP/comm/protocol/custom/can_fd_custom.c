@@ -519,14 +519,21 @@ static void write_float(uint8_t *p, float v) { uint32_t b; memcpy(&b,&v,4); can_
 
 static bool send_status(uint8_t cmd, error_t err,
                         const foc_ident_status_t *s) {
-  uint8_t out[40] = {1, 0};
+  uint8_t out[46] = {1, 0};
   out[1]=(uint8_t)err; out[2]=(uint8_t)s->stage; out[3]=(uint8_t)s->error; out[4]=s->result.valid;
   can_fd_write_i32_be(out+8,s->elapsed_ms); write_float(out+12,s->result.rs);
   write_float(out+16,s->result.ld); write_float(out+20,s->result.lq); write_float(out+24,s->result.flux);
   out[5]=s->diagnostic.failed_stage; out[6]=s->diagnostic.rs_stage; out[7]=1; /* diagnostic extension */
   write_float(out+28,s->diagnostic.current_a); write_float(out+32,s->diagnostic.spread_a);
   write_float(out+36,s->diagnostic.voltage_v);
-  return can_fd_custom_queue_reply(cmd,out,sizeof(out));
+  if (s->error == IDENT_MOTION && s->diagnostic.motion_kind != IDENT_MOTION_NONE) {
+    /* 40-byte prefix unchanged. This suffix fits in the existing 48-byte DLC. */
+    out[40] = s->diagnostic.motion_kind;
+    out[41] = 1u;
+    write_float(out+42, s->diagnostic.motion_value);
+    return can_fd_custom_queue_reply(cmd, out, sizeof(out));
+  }
+  return can_fd_custom_queue_reply(cmd, out, 40u);
 }
 
 /* MC retains the snapshot or sample until the queue accepts the frame. */

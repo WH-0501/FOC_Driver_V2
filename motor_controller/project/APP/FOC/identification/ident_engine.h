@@ -41,12 +41,18 @@ typedef struct {
   float vd;
   float vq;
 } ident_output_t;
+typedef enum {
+  IDENT_MOTION_NONE, IDENT_MOTION_SPEED_TRIP, IDENT_MOTION_STATIC_TRAVEL, IDENT_MOTION_STATIC_SPEED
+} ident_motion_kind_t;
+
 typedef struct {
   float current_a;
   float spread_a;
   float voltage_v; /* Last Rs window: mean, block-mean stddev, mean voltage. */
   uint8_t rs_stage;
   uint8_t failed_stage;
+  uint8_t motion_kind; /* ident_motion_kind_t */
+  float motion_value;  /* Absolute shaft rad/s or electrical rad at the trip. */
 } ident_diagnostic_t;
 
 typedef struct {

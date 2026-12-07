@@ -153,12 +153,48 @@ void IdentificationDialog::acceptStatus(const QJsonObject &o) {
     progress_->setFormat("%v / %m 阶段完成");
     const double vals[]={o["rs"].toDouble(),o["ld"].toDouble()*1000,o["lq"].toDouble()*1000,
         (o["ld"].toDouble()+o["lq"].toDouble())*500,o["flux"].toDouble()};
-    for(int i=0;i<5;++i)results_->item(i,1)->setText(stage==7&&(mask&(i==4?2:1))?QString::number(vals[i],'g',6):"—");
+    const int reached = stage >= 8 ? o["failed_stage"].toInt() : stage;
+    // Only the R/L flow visits stages 3 and 4. At later stages, the high
+    // current window distinguishes measured Rs from a flux-only seed.
+    const bool partialRs = reached >= 3 && reached <= 6 && vals[0] > 0 &&
+                           (reached <= 4 || o["rs_stage"].toInt() == 2);
+    const bool partialLd = partialRs && reached >= 4 && vals[1] > 0;
+    const bool partialLq = partialLd && reached >= 5 && vals[2] > 0;
+    const bool partial[] = {partialRs, partialLd, partialLq, partialLq, false};
+    for (int i = 0; i < 5; ++i) {
+        QString value = "—";
+        if (stage == 7 && (mask & (i == 4 ? 2 : 1)))
+            value = QString::number(vals[i], 'g', 6);
+        else if (partial[i])
+            value = QString::number(vals[i], 'g', 6) + "（仅供诊断）";
+        results_->item(i,1)->setText(value);
+    }
+    if (stage != 7 && partialRs)
+        storage_->setText("表内为已通过阶段的测量值，仅供诊断。整轮成功后才能应用和保存。");
+    else if (stage == 7 && old != 7)
+        storage_->setText("辨识结果已产生，尚未应用到设备配置。");
+    else if (stage >= 8)
+        storage_->setText("本轮无可应用的结果，原设备参数保持不变。");
     if(stage==7&&old!=7)message(eligible_?"辨识完成。检查结果后可应用到 RAM，再保存到 Flash。":"设备留有辨识结果，仅供查看；本窗口未确认本轮启动，不能应用旧结果。");
     if(stage==8) {
         const int failedStage=o["failed_stage"].toInt();
         QString detail=(failedStage?identificationStage(failedStage)+"：":QString())+
             identificationError(o["ident_error"].toInt());
+        const double motion = o["motion_value"].toDouble();
+        switch (o["motion_kind"].toInt()) {
+        case 1:
+            detail = identificationStage(failedStage) +
+                     QString("：轴速 %1 rad/s 达到配置的跳闸值。").arg(motion,0,'g',7);
+            break;
+        case 2:
+            detail = identificationStage(failedStage) +
+                     QString("：静止阶段电角位移 %1 rad 超过 0.12 rad。").arg(motion,0,'g',7);
+            break;
+        case 3:
+            detail = identificationStage(failedStage) +
+                     QString("：静止阶段轴速 %1 rad/s 超过 1 rad/s。").arg(motion,0,'g',7);
+            break;
+        }
         if(o["rs_stage"].toInt())detail+=QString("\n最近 Rs 测量（%1）：平均 Id %2 A，10 ms 均值波动 %3 A，平均 Ud %4 V。")
             .arg(identificationStage(o["rs_stage"].toInt())).arg(o["rs_current_a"].toDouble(),0,'f',4)
             .arg(o["rs_spread_a"].toDouble(),0,'f',4).arg(o["rs_voltage_v"].toDouble(),0,'f',4);

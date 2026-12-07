@@ -81,7 +81,7 @@ void foc_voltage(motor_handle_t *m,float uq,float ud,float angle) {
   m->out.duty_a=mod.duty_a; m->out.duty_b=mod.duty_b; m->out.duty_c=mod.duty_c; writes++;
 }
 static bool reply(uint8_t cmd,const uint8_t *p,uint8_t n) {
-  assert(cmd>=IDENT_CMD_CONTROL && cmd<=IDENT_CMD_APPLY && n==40);
+  assert(cmd>=IDENT_CMD_CONTROL && cmd<=IDENT_CMD_APPLY && (n==40 || n==46));
   ++replies; if(cmd==IDENT_CMD_CONTROL) ++terminals;
   memcpy(response,p,n);
   return true;
@@ -343,7 +343,7 @@ static void fsm_requests_and_exit(void) {
   assert(motor.fsm==STATE_IDLE);
 
 }
-static void fsm_rsls_to_flux(void) {
+static void fsm_rsls_to_flux(ident_motion_kind_t motion) {
   float id=0,iq=0;
   reset();assert(mc_start_calibration(MC_CAL_SEQUENCE)==ERR_NONE);
   for(unsigned k=0;k<100000 && status().stage < IDENT_SPIN;k++) {
@@ -355,6 +355,31 @@ static void fsm_rsls_to_flux(void) {
     motor.state.phase_current.ampere[0]=sqrtf(id*id+iq*iq);
     tick();
     assert(motor.fsm==STATE_IDENTIFICATION);
+    if (motion && status().stage==IDENT_LD) {
+      unsigned before=writes;
+      if (motion==IDENT_MOTION_STATIC_TRAVEL) motor.state.shaft.position_rad=.025f;
+      else motor.state.shaft.velocity_rad_s=motion==IDENT_MOTION_STATIC_SPEED ? 1.25f : 30.f;
+      tick();
+      foc_ident_status_t failed=status();
+      float value=motion==IDENT_MOTION_STATIC_TRAVEL ? .125f :
+                  motion==IDENT_MOTION_STATIC_SPEED ? 1.25f : 30.f;
+      assert(!armed && writes==before && motor.fsm==STATE_IDLE);
+      assert(failed.stage==IDENT_FAILED && failed.error==IDENT_MOTION);
+      assert(failed.diagnostic.failed_stage==IDENT_LD && failed.diagnostic.motion_kind==motion);
+      assert(fabsf(failed.diagnostic.motion_value-value)<.00001f);
+      assert(fabsf(failed.result.rs-1.5f)<.03f && !failed.result.valid);
+      uint8_t version=1;
+      wire_command(IDENT_CMD_STATUS,&version,1);
+      assert(response[2]==IDENT_FAILED && response[3]==IDENT_MOTION &&
+             response[4]==0 && response[5]==IDENT_LD && response[40]==motion && response[41]==1);
+      uint32_t bits=(uint32_t)response[42]<<24|(uint32_t)response[43]<<16|
+                    (uint32_t)response[44]<<8|response[45];
+      float decoded;memcpy(&decoded,&bits,4);
+      assert(decoded==failed.diagnostic.motion_value);
+      wire_command(IDENT_CMD_APPLY,&version,1);
+      assert(response[1]==ERR_STATE && motor.config.param.phase_resistance==9);
+      return;
+    }
   }
   assert(foc_ident_active(&motor) && armed);
   assert(status().stage==IDENT_SPIN);
@@ -453,5 +478,10 @@ static void restart_between_states(void) {
 }
 int main(void) { lifecycle();identification_and_wire();manual_restart();diagnostic_wire();full_rotation(0,false);
   for(unsigned phase=IDENT_LD;phase<=IDENT_FLUX_SAMPLE;phase++){full_rotation(phase,false);full_rotation(phase,true);}
-  invalid_pwm();deferred_replies();fsm_requests_and_exit();fsm_rsls_to_flux();startup_interleavings();single_cleanup();restart_between_states();
+  invalid_pwm();deferred_replies();fsm_requests_and_exit();
+  fsm_rsls_to_flux(IDENT_MOTION_NONE);
+  fsm_rsls_to_flux(IDENT_MOTION_SPEED_TRIP);
+  fsm_rsls_to_flux(IDENT_MOTION_STATIC_TRAVEL);
+  fsm_rsls_to_flux(IDENT_MOTION_STATIC_SPEED);
+  startup_interleavings();single_cleanup();restart_between_states();
   puts("PASS identification lifecycle, PWM reconstruction, wire, apply, manual restart and FSM-owned dispatch/exit");return 0; }
