@@ -18,6 +18,15 @@ static inline bool sweep_protocol_recording(const motor_handle_t *m) { (void)m; 
 static inline void sweep_protocol_poll(uint32_t node,
     bool (*send)(uint32_t, uint8_t, const uint8_t *, uint8_t)) { (void)node; (void)send; }
 #endif
+/**
+ * @brief 上报周期计算函数. 用于计算上报周期. 最小上报周期为 50ms
+ * 
+ * 1. 如果未使能 sweep，则返回 interval
+ * 2. 如果使能 sweep
+ *   2.1. 如果上报周期为 0，则返回 0
+ *   2.2. 如果上报周期小于 50ms，则返回 50ms
+ *   2.3. 如果上报周期大于 50ms，则返回上报周期
+ */
 static inline uint32_t sweep_protocol_report_interval(uint32_t interval, bool recording)
 {
   /* Preserve disabled telemetry (0); retain 20 Hz supervision while recording. */

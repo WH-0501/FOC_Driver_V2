@@ -1,6 +1,5 @@
 #include "motor.h"
-#include "foc_calibration.h"
-#include "identification/foc_identification.h"
+#include "foc_fsm.h"
 #include "sweep/foc_sweep.h"
 #include "control_mode.h"
 #include "encoder.h"
@@ -79,8 +78,7 @@ void motor_disarm(motor_handle_t *m)
   foc_sweep_on_disarm(m);
   m->out.pwm_enable = 0u;
   motor_driver_disarm(&s_motor_driver);
-  foc_ident_on_disarm(m);
-  cal_alignment_on_disarm(m);
+  foc_fsm_on_disarm(m);
 }
 
 void motor_shutdown(motor_handle_t *m)
@@ -94,10 +92,15 @@ void motor_shutdown(motor_handle_t *m)
   foc_sweep_on_disarm(m);
   m->out.pwm_enable = 0u;
   motor_driver_shutdown(&s_motor_driver);
-  foc_ident_on_disarm(m);
-  cal_alignment_on_disarm(m);
+  foc_fsm_on_disarm(m);
 }
 
+/**
+ * @brief 检查电机是否已准备就绪
+ * 
+ * @param m: 电机句柄
+ * @return 是否已准备就绪
+ */
 bool motor_is_armed(const motor_handle_t *m)
 {
   if (motor_runtime((motor_handle_t *)m) == NULL)

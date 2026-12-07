@@ -7,7 +7,7 @@
 using namespace mt;
 struct Probe {
     std::atomic<int> starts{0},stops{0},applies{0},saves{0};
-    std::atomic<bool> legacy{false},holdStart{false},saveFailure{false},noTelemetry{false},wrongNode{false};
+    std::atomic<bool> rsFailure{false},legacy{false},holdStart{false},saveFailure{false},noTelemetry{false},wrongNode{false};
 };
 class ProbeBackend : public CanBackend {
     std::unique_ptr<CanBackend> demo_=createBackend(Connection{});
@@ -32,6 +32,13 @@ class ProbeBackend : public CanBackend {
             if(c>=identControl&&c<=identApply){
                 if(probe_->legacy)continue;
                 if(c==identControl&&probe_->holdStart&&f.bytes.size()>4&&quint8(f.bytes[4])==7)continue;
+                if(probe_->rsFailure && (c==identControl||c==identStatus) && f.bytes.size()>4 && f.bytes[4]==7) {
+                    QByteArray p(40,0);p[0]=1;p[1]=c==identControl?9:0;p[2]=8;p[3]=10;p[5]=1;p[6]=1;p[7]=1;
+                    qToBigEndian<quint32>(3000,p.data()+8);
+                    const float values[]={.12f,.003f,3.f};
+                    for(int i=0;i<3;++i){quint32 b;memcpy(&b,&values[i],4);qToBigEndian(b,p.data()+28+4*i);}
+                    f.bytes=pack(quint8(f.bytes[0]),quint8(c),p);
+                }
                 if(probe_->wrongNode)f.node=2;
             }
             if(c==0x4d&&probe_->saveFailure)f.bytes[2]=0;
@@ -84,6 +91,38 @@ class IdentificationTests : public QObject {
         QVERIFY(!identificationResponse(p)["valid"].toBool());
         QVERIFY(!response(0x4d,QByteArray(1,0),Version::V2)["ok"].toBool());
         QVERIFY(!response(0x7e,QByteArray::fromHex("01c2"),Version::V2).contains("ok"));
+    }
+    void downstreamFailureMessages() {
+        for(int error=12;error<=17;++error) {
+            QByteArray p(40,0);p[0]=1;p[1]=9;p[2]=8;p[3]=char(error);p[5]=error<=14?4:6;p[7]=1;
+            auto o=identificationResponse(p);QVERIFY(o["valid"].toBool());QVERIFY(!o["ok"].toBool());
+            QCOMPARE(o["ident_error"].toInt(),error);QCOMPARE(o["failed_stage"].toInt(),error<=14?4:6);
+            QVERIFY(!identificationError(error).contains("未知"));
+        }
+    }
+    void rsFailureDiagnostics() {
+        QByteArray p(40,0);p[0]=1;p[1]=9;p[2]=8;p[3]=10;p[5]=1;p[6]=1;p[7]=1;
+        const float v[]={.12f,.003f,3.f};
+        for(int i=0;i<3;i++){quint32 b;memcpy(&b,&v[i],4);qToBigEndian(b,p.data()+28+4*i);}
+        auto o=identificationResponse(p);QVERIFY(o["valid"].toBool());QVERIFY(!o["ok"].toBool());
+        QCOMPARE(o["failed_stage"].toInt(),1);QCOMPARE(o["rs_stage"].toInt(),1);
+        QVERIFY(std::abs(o["rs_current_a"].toDouble()-.12)<1e-6);QCOMPARE(o["rs_voltage_v"].toDouble(),3.);
+        QVERIFY(identificationError(10).contains("未达到目标"));QVERIFY(identificationError(11).contains("不稳定"));
+        QVERIFY(!identificationResponse(p.left(39))["valid"].toBool());
+        qToBigEndian<quint32>(0x7fc00000,p.data()+32);QVERIFY(!identificationResponse(p)["valid"].toBool());
+        p=validReply();QVERIFY(identificationResponse(p)["valid"].toBool()); // legacy 28-byte reply
+    }
+    void rsFailureDisplaysMeasuredWindow() {
+        auto p=std::make_shared<Probe>();p->rsFailure=true;Session s(nullptr,factory(p));open(s);
+        IdentificationDialog d(s,Version::V2,1,true,nullptr,1);d.show();
+        d.findChild<QCheckBox*>("identSafe")->setChecked(true);
+        QTRY_VERIFY(button(d,"identStart")->isEnabled());button(d,"identStart")->click();
+        auto message=d.findChild<QLabel*>("identMessage");
+        QTRY_VERIFY_WITH_TIMEOUT(message->text().contains("未达到目标"),5000);
+        QVERIFY(message->text().contains("0.1200 A"));QVERIFY(message->text().contains("3.0000 V"));
+        QVERIFY(d.findChild<QLabel*>("identPhase")->text().contains("低电流点"));
+        QVERIFY(!button(d,"identApply")->isEnabled());QVERIFY(!button(d,"identSave")->isEnabled());
+        d.reject();s.shutdown();QVERIFY(s.wait(3000));
     }
     void completeApplyAndSave() {
         auto probe=std::make_shared<Probe>();Session s(nullptr,factory(probe));open(s);

@@ -33,12 +33,20 @@ code = r'''
 #define CAN_FD_CMD_GET_SPEED_LIMITS 0xB5u
 #define CAN_FD_CMD_SET_CURRENT_SOFT_SPEED 0xB6u
 #define CAN_FD_CMD_COMMAND_ACK 0x7Eu
+#define CAN_FD_CMD_ALIGN_ELECTRIC_ANGLE 0xABu
+#define IDENT_CMD_CONTROL 0xC0u
+#define IDENT_CMD_APPLY 0xC2u
 #define SWEEP_CMD_CONTROL 0xBCu
 #define SWEEP_CMD_RESULT 0xBEu
 #define SWEEP_STOP 1u
 static void *s_motor;
 static unsigned sweep_stops;
 static void foc_sweep_stop(void *m, unsigned reason) {(void)m;assert(reason==SWEEP_STOP);++sweep_stops;}
+/* Alignment/identification lifecycle and terminal queues are exercised by
+ * run_alignment_protocol_tests.py. This fixture isolates on_rx ACK routing. */
+static bool cal_alignment_active(const void *m) {(void)m;return false;}
+static int mc_disable(void) {return 0;}
+static void mc_stop_calibration(void) {}
 typedef struct { uint32_t id; uint8_t len; bool bulk; const uint8_t *data; } comm_frame_t;
 static uint16_t s_node_id=3;
 static unsigned blocked, sent, handled;
@@ -48,14 +56,14 @@ static bool can_fd_custom_send_frame(uint32_t id,uint8_t cmd,const uint8_t *p,ui
   assert(id==3);if(blocked)return false;sent++;last_cmd=cmd;memcpy(last_data,p,n);return true;
 }
 static bool can_fd_iap_is_active(void) {return active;}
-static bool can_fd_custom_is_for_this_node(uint32_t id) {return id==3||id==0||id==CAN_FD_IAP_ID;}
+static bool can_fd_custom_id_match(uint32_t id) {return id==3||id==0||id==CAN_FD_IAP_ID;}
 static void can_fd_iap_on_rx(const comm_frame_t *f) {(void)f;}
 static void can_fd_custom_handle_command(uint8_t cmd,const uint8_t *p,uint8_t n) {(void)cmd;(void)p;(void)n;handled++;}
 '''
 start = src.index('static bool s_request_unicast;')
 end = src.index('/**', start)
 code += src[start:end]
-code += function('can_fd_custom_flush_reply')+function('can_fd_custom_reply')+function('can_fd_custom_on_rx')
+code += function('can_fd_custom_flush_reply')+function('can_fd_custom_queue_reply')+function('can_fd_custom_reply')+function('can_fd_custom_on_rx')
 code += r'''
 int main(void) {
  uint8_t payload[3]={23,0x40,1}; comm_frame_t f={3,3,false,payload};
@@ -71,7 +79,9 @@ int main(void) {
  assert(s_reply_count==REPLY_QUEUE_DEPTH&&s_reply_drops==1);
  blocked=0;while(s_reply_count)can_fd_custom_flush_reply();
  assert(sent==REPLY_QUEUE_DEPTH+1);
- for(unsigned cmd=0xbc;cmd<=0xbe;++cmd) {
+ const uint8_t unicast_only[]={0xab,0xb1,0xb5,0xb6,0xbc,0xbd,0xbe,0xc0,0xc1,0xc2};
+ for(unsigned k=0;k<sizeof(unicast_only);++k) {
+   unsigned cmd=unicast_only[k];
    unsigned before=handled;
    payload[1]=(uint8_t)cmd;f.id=0;can_fd_custom_on_rx(&f);assert(handled==before);
    f.id=3;can_fd_custom_on_rx(&f);assert(handled==before+1);
@@ -88,5 +98,6 @@ w.mkdir(parents=True, exist_ok=True)
 (w/'ack_test.c').write_text(code, encoding='utf-8')
 vc = Path(r'C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Auxiliary/Build/vcvars64.bat')
 batch = w/'build.cmd'
-batch.write_text(f'@echo off\ncall "{vc}" >nul\ncl /nologo /TC /std:c11 /utf-8 /W3 /WX ack_test.c /Fe:ack_test.exe\nif errorlevel 1 exit /b 1\nack_test.exe\nexit /b %errorlevel%', encoding='utf-8')
+batch.write_text(f'@echo off\ncall "{vc}" >nul\ncl /nologo /TC /std:c11 /utf-8 /W3 /WX ack_test.c /Fe:ack_test.exe\nexit /b %errorlevel%', encoding='utf-8')
 subprocess.run(['cmd', '/d', '/c', str(batch)], cwd=w, check=True)
+subprocess.run([str(w/'ack_test.exe')],cwd=w,check=True)

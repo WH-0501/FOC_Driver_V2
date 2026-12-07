@@ -31,14 +31,22 @@ QString identificationStage(int stage) {
 QString identificationError(int error) {
     static const QStringList names={"无错误","配置无效","电流超过辨识阈值","转速或静止阶段位移超限",
         "超时：检查堵转、负载和电压裕量","有效信号不足或转速不稳定","采样包含非有限值",
-        "母线电压或电压裕量不足","外部故障或功率级失能","电流采样周期异常"};
+        "母线电压或电压裕量不足","外部故障或功率级失能","电流采样周期异常",
+        "Rs 测试电流未达到目标：检查电压裕量、电流反馈和接线",
+        "Rs 直流电流不稳定：检查采样与电流响应",
+        "Ld/Lq 基波信号不足：检查注入与采样幅度",
+        "Ld/Lq 电抗分量不足或结果超范围：检查注入频率和 Rs",
+        "Ld/Lq 两段测量不一致：响应尚未稳定或采样受干扰",
+        "磁链采样期间平均转速不稳定",
+        "磁链计算无效：检查反馈方向、电压估计和电机参数",
+        "磁链采样期间持续电压限幅：电压裕量不足"};
     return names.value(error,QString("未知辨识错误 %1").arg(error));
 }
 QJsonObject identificationResponse(const QByteArray &p) {
     QJsonObject invalid{{"valid",false},{"ok",false},{"message","参数辨识应答长度、版本或结果无效"}};
     if(p.size()<28 || p[0]!=1) return invalid;
     int stage=quint8(p[2]), error=quint8(p[3]), valid=quint8(p[4]);
-    if(stage>9 || error>9 || valid>3 || (valid && stage!=7) ||
+    if(stage>9 || error>17 || valid>3 || (valid && stage!=7) ||
        (stage==7 && (!valid || error)) || (stage!=8 && error)) return invalid;
     QJsonObject o{{"valid",true},{"ok",p[1]==0},{"error",quint8(p[1])},
         {"message",errorName(quint8(p[1]))},{"stage",stage},{"ident_error",error},
@@ -49,6 +57,16 @@ QJsonObject identificationResponse(const QByteArray &p) {
         float v;std::memcpy(&v,&bits,4);
         if(!std::isfinite(v) || v<0 || ((valid&(i==3?2:1)) && v<=0))return invalid;
         o[keys[i]]=v;
+    }
+    if(quint8(p[7])==1) {
+        if(p.size()<40 || quint8(p[5])>6 || quint8(p[6])>2)return invalid;
+        o["failed_stage"]=quint8(p[5]);o["rs_stage"]=quint8(p[6]);
+        const QStringList diagnosticKeys={"rs_current_a","rs_spread_a","rs_voltage_v"};
+        for(int i=0;i<3;++i) {
+            quint32 bits=qFromBigEndian<quint32>(p.constData()+28+4*i);float v;std::memcpy(&v,&bits,4);
+            if(!std::isfinite(v)||(i==1&&v<0))return invalid;
+            o[diagnosticKeys[i]]=v;
+        }
     }
     return o;
 }

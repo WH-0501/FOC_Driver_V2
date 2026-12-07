@@ -11,7 +11,9 @@ typedef enum {
 } ident_stage_t;
 typedef enum {
   IDENT_OK, IDENT_BAD_CONFIG, IDENT_CURRENT, IDENT_MOTION, IDENT_TIMEOUT,
-  IDENT_SIGNAL, IDENT_NONFINITE, IDENT_VOLTAGE, IDENT_EXTERNAL, IDENT_TIMING
+  IDENT_SIGNAL, IDENT_NONFINITE, IDENT_VOLTAGE, IDENT_EXTERNAL, IDENT_TIMING,
+  IDENT_RS_CURRENT, IDENT_RS_UNSTABLE, IDENT_L_SIGNAL, IDENT_L_REACTIVE,
+  IDENT_L_UNSTABLE, IDENT_FLUX_UNSTABLE, IDENT_FLUX_RESULT, IDENT_FLUX_VOLTAGE
 } ident_error_t;
 typedef struct {
   float current_a;        /* high Rs current; flux torque current ceiling */
@@ -27,19 +29,36 @@ typedef struct {
   uint8_t valid;          /* bit0=Rs/Ld/Lq, bit1=flux; only valid on DONE */
 } ident_result_t;
 typedef struct {
-  float id, iq, speed, position, phase_peak;
-  float vd, vq;          /* reconstructed APPLIED voltage in rotor dq frame */
+  float id;
+  float iq;
+  float speed;
+  float position;
+  float phase_peak; /* 三相绝对值的最大值 */
+  float vd;
+  float vq;          /* reconstructed APPLIED voltage in rotor dq frame */
 } ident_sample_t;
-typedef struct { float vd, vq; } ident_output_t;
+typedef struct {
+  float vd;
+  float vq;
+} ident_output_t;
+typedef struct {
+  float current_a;
+  float spread_a;
+  float voltage_v; /* Last Rs window: mean, block-mean stddev, mean voltage. */
+  uint8_t rs_stage;
+  uint8_t failed_stage;
+} ident_diagnostic_t;
+
 typedef struct {
   ident_config_t cfg;
+  ident_diagnostic_t diagnostic;
   ident_result_t result;
   ident_stage_t stage;
   ident_error_t error;
   ident_mode_t mode;
-  uint32_t tick, total, period, n;
+  uint32_t tick, total, period, n, dc_period, dc_tick;
   float dt, pole_pairs, origin, vd_int, vq_int;
-  float sum_i, sum_v, sum_i2, sum_v2, sum_s, sum_c, sum_vs, sum_vc;
+  float sum_i, sum_v, sum_i2, l_first, sum_s, sum_c, sum_vs, sum_vc;
   float low_i, low_v, amplitude, first_iq, flux_num, flux_den;
   float min_speed, max_speed;
 } ident_engine_t;

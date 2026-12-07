@@ -1133,7 +1133,9 @@ QWidget *Window::configPage() {
     output->setReadOnly(true);
     output->setMaximumHeight(180);
     auto show = [output](QJsonObject o) {
-        output->setPlainText(QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Indented)));
+        QString summary = o["diagnostic_summary"].toString();
+        output->setPlainText((summary.isEmpty() ? QString() : summary + "\n\n") +
+                            QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Indented)));
     };
     auto row = new QHBoxLayout;
     button(row, "读取电机类型", [this, show] { request(0x52, {}, show); });
@@ -1178,7 +1180,7 @@ QWidget *Window::configPage() {
         }
         if (!confirm("电角对齐会转动电机，确认执行？")) return;
         alignStart->setEnabled(false); method->setEnabled(false);
-        output->setPlainText("对齐请求已发送，等待最终结果；分发 ACK 不代表对齐成功。");
+        output->setPlainText("对齐请求已发送，等待最终结果；转子停止转动后仍需保持采样、校验和关断。分发 ACK 不代表对齐成功。");
         auto release = [alignStart, method] {alignStart->setEnabled(true); method->setEnabled(true);};
         // Reset the controls even if the selected node changes before completion.
         auto token = request(0xab, QByteArray(1, char(method->currentIndex())));

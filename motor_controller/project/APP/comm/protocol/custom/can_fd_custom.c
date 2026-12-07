@@ -4,14 +4,11 @@
 #endif
 #include <math.h>
 #include "can_fd_custom.h"
-#include "identification/ident_protocol.h"
 #include "sweep/sweep_protocol.h"
 #include "comm.h"
 #include "can_fd_custom_codec.h"
 #include "can_fd_custom_iap.h"
-#include "foc_calibration.h"
 #include "mc_interface.h"
-#include "foc_fsm.h"
 #include "motor.h"
 #include "motor_config.h"
 #include "foc_fault.h"
@@ -30,20 +27,29 @@ static float s_mcu_temp_cal_c;
 static motor_handle_t *s_motor;
 static uint8_t s_tx_buf[COMM_FRAME_MAX_LEN];
 static bool s_request_unicast;
-static bool s_align_pending, s_verify_pending;
-static uint16_t s_verify_session;
+
 /* Foreground-only response queue. PTB can be busy with a periodic report;
  * retry replies on subsequent polls instead of silently dropping them. */
 #define REPLY_QUEUE_DEPTH 16u
 static struct { uint16_t id; uint8_t cmd, len, data[COMM_FRAME_MAX_LEN - 2u]; }
     s_replies[REPLY_QUEUE_DEPTH];
-static uint8_t s_reply_head, s_reply_tail, s_reply_count;
-static uint32_t s_reply_drops;
-/* Diagnostic streaming is foreground only; persistent until explicitly stopped. */
+static uint8_t s_reply_head;    ///< 下次写入位置
+static uint8_t s_reply_tail;    ///< 下次读取(/发送)位置
+static uint8_t s_reply_count;   ///< 回复队列中待发送的帧数
+static uint32_t s_reply_drops;  ///< 丢弃的回复帧数
+
+/**
+ * 调试配置. 由 0xB8 命令设置.
+ *     payload[1]: 调试配置掩码. `bit0` 电流环；`bit1` 速度环；`bit2` 位置环
+ *     payload[2]: 周期. 单位: Hz
+ * 
+ * s_debug_mask: 调试配置掩码. `bit0` 电流环；`bit1` 速度环；`bit2` 位置环
+ * s_debug_period: 调试周期(1000000u/hz). 单位: us
+ */
 static uint8_t s_debug_mask, s_debug_next;
 static uint16_t s_debug_clock;
-static uint32_t s_debug_elapsed[3], s_debug_period = 10000u;
-
+static uint32_t s_debug_elapsed[3];
+static uint32_t s_debug_period = 10000u;
 
 /**
  * @brief 发送 CAN-FD 帧
@@ -104,22 +110,46 @@ static void can_fd_custom_flush_reply(void)
   }
 }
 
-static void can_fd_custom_reply(uint8_t cmd, const uint8_t *payload, uint8_t payload_len)
+/**
+ * @brief 入队
+ * 
+ * 1. 先尝试发出对头的一帧
+ * 
+ * 1. 检查队列是否已满
+ * 2. 检查有效数据长度是否超过最大长度
+ * 3. 添加到队列
+ * 4. 刷新回复队列
+ * 
+ * @param cmd 命令
+ * @param payload 有效数据. 最大长度为 COMM_FRAME_MAX_LEN - 2u
+ * @param payload_len 有效数据长度
+ * @return true 成功
+ */
+static bool can_fd_custom_queue_reply(uint8_t cmd, const uint8_t *payload, uint8_t payload_len)
 {
-  if (!s_request_unicast) return;
+  // 1. 先尝试发出对头的一帧
   can_fd_custom_flush_reply();
+  // 2. 检查队列是否已满. 若队列满或载荷超过62Bytes，则入队失败
   if (s_reply_count >= REPLY_QUEUE_DEPTH || payload_len > COMM_FRAME_MAX_LEN - 2u)
   {
-    ++s_reply_drops;
-    return;
+    return false;
   }
+  // 3. 添加到队列
   s_replies[s_reply_head].id = s_node_id;
   s_replies[s_reply_head].cmd = cmd;
   s_replies[s_reply_head].len = payload_len;
   if (payload_len != 0u) memcpy(s_replies[s_reply_head].data, payload, payload_len);
   s_reply_head = (uint8_t)((s_reply_head + 1u) % REPLY_QUEUE_DEPTH);
   ++s_reply_count;
+  // 4. 再尝试发送一帧
   can_fd_custom_flush_reply();
+  return true;
+}
+
+static void can_fd_custom_reply(uint8_t cmd, const uint8_t *payload, uint8_t payload_len)
+{
+  if (s_request_unicast && !can_fd_custom_queue_reply(cmd, payload, payload_len))
+    ++s_reply_drops;
 }
 
 static bool can_fd_custom_require_disabled(void)
@@ -152,7 +182,7 @@ static uint8_t can_fd_custom_ctrl_to_wire_mode(control_mode_t mode)
   return (uint8_t)mode;
 }
 
-static bool can_fd_custom_is_for_this_node(uint32_t id)
+static bool can_fd_custom_id_match(uint32_t id)
 {
   if (id == CAN_FD_BROADCAST_ID)
   {
@@ -301,100 +331,6 @@ static void can_fd_custom_reply_pid(uint8_t reply_cmd, const pid_param_t *pid)
   can_fd_custom_reply(reply_cmd, payload, 6u);
 }
 
-static int32_t can_fd_rad_to_urad(float rad)
-{
-  float scaled;
-
-  if (rad != rad)
-  {
-    return 0;
-  }
-
-  scaled = rad * CAN_FD_ALIGN_ANGLE_SCALE;
-  if (scaled >= 2147483647.0f)
-  {
-    return 2147483647;
-  }
-  if (scaled <= -2147483648.0f)
-  {
-    return (int32_t)(-2147483647 - 1);
-  }
-  if (scaled >= 0.0f)
-  {
-    scaled += 0.5f;
-  }
-  else
-  {
-    scaled -= 0.5f;
-  }
-  return (int32_t)scaled;
-}
-
-static int16_t can_fd_amp_to_ma(float amp)
-{
-  float ma;
-
-  if (amp != amp)
-  {
-    return 0;
-  }
-
-  ma = amp * 1000.0f;
-  if (ma >= 32767.0f)
-  {
-    return 32767;
-  }
-  if (ma <= -32768.0f)
-  {
-    return (int16_t)(-32767 - 1);
-  }
-  if (ma >= 0.0f)
-  {
-    ma += 0.5f;
-  }
-  else
-  {
-    ma -= 0.5f;
-  }
-  return (int16_t)ma;
-}
-
-static void can_fd_write_i32_be(uint8_t *p, int32_t v)
-{
-  uint32_t u = (uint32_t)v;
-
-  p[0] = (uint8_t)(u >> 24);
-  p[1] = (uint8_t)(u >> 16);
-  p[2] = (uint8_t)(u >> 8);
-  p[3] = (uint8_t)u;
-}
-
-/**
- * 0xAB 应答 14 B：
- * [0] error_t
- * [1] method
- * [2] direction int8（1=CW，-1=CCW，0=未知）
- * [3] flags
- * [4..7] 对齐后电角 int32 BE，1 LSB = 1e-6 rad
- * [8..11] 电角零偏 int32 BE，同单位
- * [12..13] 极性探针 Iq int16 BE，单位 mA
- */
-/* Verification v1: explicit big-endian fields, no native struct on wire. */
-static void can_fd_verify_sample(const cal_verify_sample_t *sample)
-{
-  uint8_t p[32] = {0};
-  p[0] = 1u; p[1] = sample->phase; p[2] = sample->settled ? 1u : 0u;
-  can_fd_codec_write_u16_be(&p[4], s_verify_session);
-  can_fd_codec_write_u16_be(&p[6], sample->sequence);
-  can_fd_write_i32_be(&p[8], (int32_t)sample->elapsed_ms);
-  can_fd_write_i32_be(&p[12], can_fd_rad_to_urad(sample->target_rad));
-  can_fd_write_i32_be(&p[16], can_fd_rad_to_urad(sample->measured_rad));
-  can_fd_write_i32_be(&p[20], can_fd_rad_to_urad(sample->error_rad));
-  can_fd_write_i32_be(&p[24], can_fd_rad_to_urad(sample->mechanical_rad));
-  can_fd_write_i32_be(&p[28], can_fd_rad_to_urad(sample->expected_mechanical_rad));
-  can_fd_custom_reply(CAN_FD_CMD_VERIFY_SAMPLE, p, sizeof(p));
-}
-
 #define CAN_FD_SPEED_LIMIT_FLAG_HARD_OVERSPEED  0x0001u
 
 static void can_fd_reply_speed_limits(uint8_t cmd, error_t error)
@@ -427,62 +363,214 @@ static void can_fd_reply_speed_limits(uint8_t cmd, error_t error)
   can_fd_custom_reply(cmd, p, sizeof(p));
 }
 
-static void can_fd_custom_reply_align(const cal_alignment_result_t *r)
+/**
+ * @brief 电角度校准结果. 0xAB 命令回复.
+ *
+ * 本函数只组 62 字节 payload 并入队。发送时数据域为
+ * [CNT, CMD=0xAB, payload...]，共 64 字节；Node ID 在仲裁段。
+ * 下表 Byte 是数据域下标，多字节字段均为大端。
+ * payload[0..13] 为对齐结果，payload[14..61] 为被动电流诊断。
+ * 诊断记录的是关断前观察到的峰值样本，不是保护触发时刻的波形。
+ *
+ *  Byte 0:          CNT，payload length，发送时填写
+ *  Byte 1:          CAN_FD_CMD_ALIGN_ELECTRIC_ANGLE (0xAB)
+ *  Byte 2:          payload[0], error_t. 0 成功，非 0 失败
+ *  Byte 3:          payload[1], 方法. 0 Ud, 1 Uq, 2 Ud 双点, 3 Uq 双点, 4 HFI
+ *  Byte 4:          payload[2], 方向 int8. 1 CW, -1(0xFF) CCW, 0 未知
+ *  Byte 5:          payload[3], flags. bit0 对齐通过, bit1 本次翻转了方向,
+ *                   bit2 转子已吸合, bit3 电气对齐完成
+ *  Byte 6~9:        payload[4..7], 对齐后电角 int32, 1 LSB = 1e-6 rad
+ *  Byte 10~13:      payload[8..11], 电角零偏 int32, 1 LSB = 1e-6 rad
+ *  Byte 14~15:      payload[12..13], 极性探针 Iq int16, 单位 mA
+ *  Byte 16:         payload[14], 诊断版本, 固定为 1
+ *  Byte 17:         payload[15], peak_phase, 峰值样本所在对齐阶段
+ *  Byte 18~21:      payload[16..19], fault uint32, 关断时锁存故障位.
+ *                   软件过流为 0x00000004, 与周期上报错误码 0x02 不同
+ *  Byte 22~25:      payload[20..23], peak_us uint32, 峰值时刻, 单位 us.
+ *                   准备/唤醒阶段记为 0
+ *  Byte 26~29:      payload[24..27], samples uint32, 已观察采样数
+ *  Byte 30~31:      payload[28..29], over_count uint16, 超阈值样本数, 饱和于 65535
+ *  Byte 32~33:      payload[30..31], max_run uint16, 最大连续超阈值样本数, 饱和于 65535
+ *  Byte 34~45:      payload[32..43], current[3], 峰值同拍 U/V/W 相电流, float32, 单位 A
+ *  Byte 46~51:      payload[44..49], raw[3], 峰值同拍三相 ADC 原始值, uint16
+ *  Byte 52~57:      payload[50..55], offset[3], 峰值同拍三相 ADC 零偏, uint16
+ *  Byte 58~61:      payload[56..59], threshold, 该样本的软件过流阈值, float32, 单位 A
+ *  Byte 62:         payload[60], end_phase, 结束时的对齐阶段
+ *  Byte 63:         payload[61], valid. 1 有诊断样本; 0 无, 启动被拒绝时不附带旧数据
+ *
+ * 阶段号与 foc_calibration.c 的 P_* 一致:
+ *  0 IDLE, 1 PREPARED, 2 FIRST, 3 FORWARD, 4 REVERSE, 5 BASE,
+ *  6 TO_PROBE, 7 PROBE, 8 RETURN, 9 FINAL, 10 SECOND, 11 DUAL_RETURN,
+ *  12 POLARITY, 13 RELOCK, 14 HFI, 15 HFI_REST, 16 HFI_LOCK,
+ *  17 VERIFY, 18 DRAIN, 19 DONE, 20 COMMIT_LOCK.
+ *
+ * @param r 硬件关闭后冻结的对齐结果
+ * @return true 已入队
+ */
+static bool reply_align(const cal_alignment_result_t *r)
 {
-  uint8_t reply[CAN_FD_ALIGN_REPLY_LEN] = {0};
-  reply[0] = (uint8_t)r->error; reply[1] = r->method;
-  reply[2] = (uint8_t)r->direction; reply[3] = r->flags;
-  can_fd_write_i32_be(&reply[4], can_fd_rad_to_urad(r->theta_rad));
-  can_fd_write_i32_be(&reply[8], can_fd_rad_to_urad(r->offset_rad));
-  can_fd_codec_write_i16_be(&reply[12], can_fd_amp_to_ma(r->probe_a));
-  can_fd_custom_reply(CAN_FD_CMD_ALIGN_ELECTRIC_ANGLE, reply, sizeof(reply));
-}
-
-static void can_fd_identification_poll(void)
-{
-  bool unicast;
-  if (s_reply_count >= REPLY_QUEUE_DEPTH) return;
-  unicast = s_request_unicast; s_request_unicast = true;
-  ident_protocol_poll(s_motor, can_fd_custom_reply);
-  s_request_unicast = unicast;
-}
-
-static void can_fd_alignment_poll(void)
-{
-  cal_alignment_result_t r;
-  /* Keep the job result until the foreground queue can take a complete copy.
-   * The parser rejects another alignment while this response is pending. */
-  if (s_align_pending && s_reply_count < REPLY_QUEUE_DEPTH && cal_alignment_result(&r)) {
-    bool unicast = s_request_unicast;
-    s_request_unicast = true; /* Subsequent broadcast traffic cannot suppress this reply. */
-    can_fd_custom_reply_align(&r);
-    s_request_unicast = unicast;
-    s_align_pending = false;
+  const cal_alignment_diagnostic_t *d = &r->diagnostic;
+  uint8_t p[CAN_FD_ALIGN_REPLY_LEN] = {0};
+  p[0] = (uint8_t)r->error; p[1] = r->method;
+  p[2] = (uint8_t)r->direction; p[3] = r->flags;
+  can_fd_write_i32_be(&p[4], can_fd_rad_to_urad(r->theta_rad));
+  can_fd_write_i32_be(&p[8], can_fd_rad_to_urad(r->offset_rad));
+  can_fd_codec_write_i16_be(&p[12], can_fd_amp_to_ma(r->probe_a));
+  p[14] = 1u; p[15] = d->peak_phase;
+  can_fd_write_i32_be(&p[16], (int32_t)d->fault);
+  can_fd_write_i32_be(&p[20], (int32_t)d->peak_us);
+  can_fd_write_i32_be(&p[24], (int32_t)d->samples);
+  can_fd_codec_write_u16_be(&p[28], d->over_count);
+  can_fd_codec_write_u16_be(&p[30], d->max_run);
+  for (unsigned k = 0; k < 4; ++k) {
+    uint32_t bits; float value = k < 3 ? d->current[k] : d->threshold;
+    memcpy(&bits, &value, sizeof(bits));
+    can_fd_write_i32_be(&p[k < 3 ? 32u+4u*k : 56u], (int32_t)bits);
+    if (k < 3) {
+      can_fd_codec_write_u16_be(&p[44u+2u*k], d->raw[k]);
+      can_fd_codec_write_u16_be(&p[50u+2u*k], d->offset[k]);
+    }
   }
+  p[60] = d->end_phase; p[61] = d->valid;
+  return can_fd_custom_queue_reply(CAN_FD_CMD_ALIGN_ELECTRIC_ANGLE, p, sizeof(p));
 }
 
-static void can_fd_verify_result(error_t error, uint16_t session, uint16_t samples, float max_error)
+/**
+ * @brief 电角验证曲线样本. 0xB2 推送.
+ *
+ * 本函数只组 32 字节 payload 并入队。发送时数据域为
+ * [CNT, CMD=0xB2, payload...]，有效 34 字节，CAN-FD 补零到 48 字节；
+ * Node ID 在仲裁段。下表 Byte 是数据域下标，多字节字段均为大端。
+ * 验证过程中约每 50 ms 一帧，每个锁定点结束再推一帧验收样本。
+ * 角度均为电角或机械位移，1 LSB = 1e-6 rad。
+ *
+ *  Byte 0:          CNT，发送时填写
+ *  Byte 1:          CAN_FD_CMD_VERIFY_SAMPLE (0xB2)
+ *  Byte 2:          payload[0], 版本, 固定为 1
+ *  Byte 3:          payload[1], phase. 0 初始锁定, 1 正扫, 2 反扫
+ *  Byte 4:          payload[2], settled. 1 锁定末验收点, 0 过程采样
+ *  Byte 5:          payload[3], 保留, 固定为 0
+ *  Byte 6~7:        payload[4..5], session uint16, 主机在 0xB1 请求里分配的会话号
+ *  Byte 8~9:        payload[6..7], sequence uint16, 本次验证内的采样序号, 从 0 起
+ *  Byte 10~13:      payload[8..11], elapsed_ms int32, 自验证开始经过的毫秒数
+ *  Byte 14~17:      payload[12..15], target int32, 目标电角
+ *  Byte 18~21:      payload[16..19], measured int32, 反馈电角
+ *  Byte 22~25:      payload[20..23], error int32, 反馈相对目标的最短角差
+ *  Byte 26~29:      payload[24..27], mechanical int32, 相对初始锁定结束位置的累计机械位移
+ *  Byte 30~33:      payload[28..31], expected_mechanical int32,
+ *                   由目标电角和极对数算出的期望机械位移
+ *
+ * @param sample 一帧已冻结的验证采样
+ * @param session 启动该次验证的会话号
+ * @return true 已入队
+ */
+static bool reply_sample(const cal_verify_sample_t *sample, uint16_t session)
+{
+  uint8_t p[32] = {0};
+  p[0] = 1u; p[1] = sample->phase; p[2] = sample->settled ? 1u : 0u;
+  can_fd_codec_write_u16_be(&p[4], session);
+  can_fd_codec_write_u16_be(&p[6], sample->sequence);
+  can_fd_write_i32_be(&p[8], (int32_t)sample->elapsed_ms);
+  can_fd_write_i32_be(&p[12], can_fd_rad_to_urad(sample->target_rad));
+  can_fd_write_i32_be(&p[16], can_fd_rad_to_urad(sample->measured_rad));
+  can_fd_write_i32_be(&p[20], can_fd_rad_to_urad(sample->error_rad));
+  can_fd_write_i32_be(&p[24], can_fd_rad_to_urad(sample->mechanical_rad));
+  can_fd_write_i32_be(&p[28], can_fd_rad_to_urad(sample->expected_mechanical_rad));
+  return can_fd_custom_queue_reply(CAN_FD_CMD_VERIFY_SAMPLE, p, sizeof(p));
+}
+
+/**
+ * @brief 电角验证结束应答. 0xB1 命令回复.
+ *
+ * 本函数只组 12 字节 payload 并入队。发送时数据域为
+ * [CNT, CMD=0xB1, payload...]，有效 14 字节，CAN-FD 补零到 16 字节；
+ * Node ID 在仲裁段。下表 Byte 是数据域下标，多字节字段均为大端。
+ * 启动被拒绝时立即回复，samples 与 max_error 为 0；
+ * 正常结束排在最后一帧 0xB2 之后。max_error 只统计锁定点，
+ * 提前退出时为 0 不表示通过。
+ *
+ *  Byte 0:          CNT，发送时填写
+ *  Byte 1:          CAN_FD_CMD_VERIFY_ELECTRICAL (0xB1)
+ *  Byte 2:          payload[0], 版本, 固定为 1
+ *  Byte 3:          payload[1], error_t. 0 成功，非 0 失败
+ *  Byte 4~5:        payload[2..3], session uint16, 与请求中的会话号相同
+ *  Byte 6~7:        payload[4..5], samples uint16, 本次验证产生的 0xB2 样本数
+ *  Byte 8~9:        payload[6..7], 保留, 固定为 0
+ *  Byte 10~13:      payload[8..11], max_error int32, 锁定点最大角差绝对值,
+ *                   1 LSB = 1e-6 rad
+ *
+ * @param error 结束或拒绝原因
+ * @param session 启动该次验证的会话号
+ * @param samples 本次验证产生的曲线样本数
+ * @param max_error 已测锁定点的最大电角误差, 单位 rad
+ * @return true 已入队
+ */
+static bool reply_verification(error_t error, uint16_t session, uint16_t samples, float max_error)
 {
   uint8_t p[12] = {1u, 0u};
   p[1] = (uint8_t)error;
   can_fd_codec_write_u16_be(p+2, session);
   can_fd_codec_write_u16_be(p+4, samples);
   can_fd_write_i32_be(p+8, can_fd_rad_to_urad(max_error));
-  can_fd_custom_reply(CAN_FD_CMD_VERIFY_ELECTRICAL, p, sizeof(p));
+  return can_fd_custom_queue_reply(CAN_FD_CMD_VERIFY_ELECTRICAL, p, sizeof(p));
 }
-static void can_fd_verification_poll(void)
+
+static void write_float(uint8_t *p, float v) { uint32_t b; memcpy(&b,&v,4); can_fd_write_i32_be(p,b); }
+
+static bool send_status(uint8_t cmd, error_t err,
+                        const foc_ident_status_t *s) {
+  uint8_t out[40] = {1, 0};
+  out[1]=(uint8_t)err; out[2]=(uint8_t)s->stage; out[3]=(uint8_t)s->error; out[4]=s->result.valid;
+  can_fd_write_i32_be(out+8,s->elapsed_ms); write_float(out+12,s->result.rs);
+  write_float(out+16,s->result.ld); write_float(out+20,s->result.lq); write_float(out+24,s->result.flux);
+  out[5]=s->diagnostic.failed_stage; out[6]=s->diagnostic.rs_stage; out[7]=1; /* diagnostic extension */
+  write_float(out+28,s->diagnostic.current_a); write_float(out+32,s->diagnostic.spread_a);
+  write_float(out+36,s->diagnostic.voltage_v);
+  return can_fd_custom_queue_reply(cmd,out,sizeof(out));
+}
+
+/* MC retains the snapshot or sample until the queue accepts the frame. */
+static bool can_fd_custom_calibration_event(const mc_calibration_event_t *event, uint16_t tag)
 {
-  cal_verify_sample_t sample;
-  cal_verify_result_t result;
-  bool unicast;
-  if (!s_verify_pending || s_reply_count >= REPLY_QUEUE_DEPTH) return;
-  unicast = s_request_unicast; s_request_unicast = true;
-  if (cal_verification_sample(&sample)) can_fd_verify_sample(&sample);
-  if (s_reply_count < REPLY_QUEUE_DEPTH && cal_verification_result(&result)) {
-    can_fd_verify_result(result.error, s_verify_session, result.samples, result.max_error);
-    s_verify_pending = false;
+  if (event->sample) return reply_sample(&event->data.sample, tag);
+  if (event->type == MC_CAL_ELECTRICAL_ALIGN)
+    return reply_align(&event->data.alignment);
+  if (event->type == MC_CAL_ELECTRICAL_VERIFY)
+  {
+    const cal_verify_result_t *r = &event->data.verification;
+    return reply_verification(r->error, tag, r->samples, r->max_error);
   }
-  s_request_unicast = unicast;
+  const foc_ident_status_t *status = &event->data.identification;
+  return send_status(IDENT_CMD_CONTROL, status->completion_error, status);
+}
+
+static void handle_identification(motor_handle_t *m, uint8_t cmd, const uint8_t *p, uint8_t len)
+{
+  foc_ident_status_t s;
+  error_t err = ERR_NONE;
+  if (!p || len < 1u || p[0] != 1u) err = ERR_PARAM;
+  else if (cmd == IDENT_CMD_CONTROL) {
+    if (len < 2u) err = ERR_PARAM;
+    else if (p[1] == 0u) {
+      if (mc_stop_identification()) return; /* The accepted request owns completion. */
+    } else if (p[1] > IDENT_ALL || (len != 2u && len < 16u)) err = ERR_PARAM;
+    else {
+      mc_calibration_request_t r = {MC_CAL_RSLS, CAL_ELEC_ALIGN_UD, NULL};
+      ident_config_t c;
+      r.type = p[1] == IDENT_ALL ? MC_CAL_SEQUENCE : p[1] == IDENT_FLUX ? MC_CAL_FLUX : MC_CAL_RSLS;
+      if (len >= 16u) {
+        c.current_a = can_fd_codec_read_u16_be(p+2)*0.001f; c.voltage_v = can_fd_codec_read_u16_be(p+4)*0.001f;
+        c.injection_v = can_fd_codec_read_u16_be(p+6)*0.001f; c.injection_hz = (float)can_fd_codec_read_u16_be(p+8);
+        c.speed_rad_s = can_fd_codec_read_u16_be(p+10)*0.01f; c.current_trip_a = can_fd_codec_read_u16_be(p+12)*0.001f;
+        c.speed_trip_rad_s = can_fd_codec_read_u16_be(p+14)*0.01f;
+        r.config = &c;
+      }
+      err = mc_request_calibration(&r, can_fd_custom_calibration_event, 0u);
+      if (err == ERR_NONE) return; /* Acceptance is only the dispatch ACK. */
+    }
+  } else if (cmd == IDENT_CMD_APPLY) err = foc_ident_apply(m);
+  foc_ident_status(&s);
+  if (!send_status(cmd, err, &s)) ++s_reply_drops;
 }
 
 static uint16_t can_fd_debug_us_u16(uint32_t us)
@@ -566,18 +654,30 @@ static void can_fd_debug_clock(void)
   if (can_fd_iap_is_active()) s_debug_mask = 0u;
 }
 
+/**
+ * @brief 调试环的 poll 函数. 用于周期性发送调试数据.
+ * 
+ * 在电流、速度、位置三个调试环里，每次调用最多发一帧已经到期的调试数据，并用轮询指针保证多环同时开启时轮流发送。
+ * 
+ * 1. 检查是否启用调试模式
+ * 2. 遍历三个调试环，检查是否需要发送数据
+ * 3. 如果需要发送数据，则发送数据
+ * 4. 如果不需要发送数据，则返回
+ * 
+ */
 static void can_fd_debug_poll(void)
 {
   unsigned j, loop;
-  if (!s_debug_mask) return;
-  for (j=0u; j<3u; ++j) {
-    loop = (s_debug_next+j)%3u;
-    if ((s_debug_mask & (1u<<loop)) && s_debug_elapsed[loop] >= s_debug_period) {
-      if (can_fd_debug_send(loop)) {
-        s_debug_elapsed[loop] = 0u;
-        s_debug_next = (uint8_t)((loop+1u)%3u);
+  if (!s_debug_mask) return; // 非调试模式
+  for (j = 0u; j < 3u; ++j) { // 遍历三个调试环
+    loop = (s_debug_next + j) % 3u; // 计算当前调试环的索引
+    // 检查是否需要发送数据: 调试模式启用且计时器到期
+    if ((s_debug_mask & (1u << loop)) && s_debug_elapsed[loop] >= s_debug_period) {
+      if (can_fd_debug_send(loop)) { // 发送数据
+        s_debug_elapsed[loop] = 0u; // 重置计时器
+        s_debug_next = (uint8_t)((loop + 1u) % 3u); // 更新轮询指针
       }
-      return; /* at most one frame per foreground poll; retry on busy */
+      return; // 最多一帧/次轮询；忙时重试
     }
   }
 }
@@ -601,7 +701,10 @@ static void can_fd_custom_handle_command(uint8_t cmd, const uint8_t *payload, ui
     return;
   }
 
-  if (s_request_unicast && ident_protocol_handle(m, cmd, payload, payload_len, can_fd_custom_reply)) return;
+  if (s_request_unicast && cmd >= IDENT_CMD_CONTROL && cmd <= IDENT_CMD_APPLY) {
+    handle_identification(m, cmd, payload, payload_len);
+    return;
+  }
 
   if (s_request_unicast && sweep_protocol_handle(m, cmd, payload, payload_len, can_fd_custom_reply)) return;
 
@@ -891,37 +994,29 @@ static void can_fd_custom_handle_command(uint8_t cmd, const uint8_t *payload, ui
       can_fd_reply_speed_limits(cmd, result);
       break;
 
-    case CAN_FD_CMD_VERIFY_ELECTRICAL:
-      {
-        uint16_t session = payload_len >= 3u ? can_fd_codec_read_u16_be(payload+1) : 0u;
-        result = ERR_PARAM;
-        if (payload_len == 3u && payload[0] == 1u) {
-          result = (s_verify_pending || s_align_pending) ? ERR_CALIBRATING : mc_start_electrical_verification();
-          if (result == ERR_NONE) { s_verify_pending = true; s_verify_session = session; }
-        }
-        if (result != ERR_NONE) can_fd_verify_result(result, session, 0u, 0.0f);
+    case CAN_FD_CMD_ALIGN_ELECTRIC_ANGLE: {
+      cal_alignment_result_t r = {ERR_NONE};
+      mc_calibration_request_t request = {MC_CAL_ELECTRICAL_ALIGN, CAL_ELEC_ALIGN_UD, NULL};
+      r.method = payload_len ? payload[0] : (uint8_t)CAL_ELEC_ALIGN_METHOD_DEFAULT;
+      if (r.method == 0xFFu) {
+        if (!mc_alignment_result(&r)) break;
+      } else {
+        request.method = (cal_elec_align_method_t)r.method;
+        r.error = mc_request_calibration(&request, can_fd_custom_calibration_event, 0u);
+        if (r.error == ERR_NONE) break;
       }
+      if (!reply_align(&r)) ++s_reply_drops;
       break;
-
-    case CAN_FD_CMD_ALIGN_ELECTRIC_ANGLE:
-      {
-        cal_alignment_result_t r = {ERR_NONE};
-        r.method = payload_len ? payload[0] : (uint8_t)CAL_ELEC_ALIGN_METHOD_DEFAULT;
-        /* Read-only recovery after a lost terminal frame; never starts a job.
-         * An active job keeps its eventual terminal reply pending. */
-        if (r.method == 0xFFu) {
-          if (cal_alignment_result(&r)) can_fd_custom_reply_align(&r);
-          else if (!cal_alignment_active(m)) {
-            r.error = ERR_STATE; can_fd_custom_reply_align(&r);
-          }
-          break;
-        }
-        r.error = (s_align_pending || s_verify_pending) ? ERR_CALIBRATING :
-                  mc_start_electrical_alignment((cal_elec_align_method_t)r.method);
-        if (r.error != ERR_NONE) can_fd_custom_reply_align(&r);
-        else s_align_pending = true; /* 0xAB is terminal-only, never a start ACK. */
-      }
+    }
+    case CAN_FD_CMD_VERIFY_ELECTRICAL: {
+      uint16_t session = payload_len >= 3u ? can_fd_codec_read_u16_be(payload+1) : 0u;
+      mc_calibration_request_t request = {MC_CAL_ELECTRICAL_VERIFY, CAL_ELEC_ALIGN_UD, NULL};
+      result = payload_len == 3u && payload[0] == 1u ?
+          mc_request_calibration(&request, can_fd_custom_calibration_event, session) : ERR_PARAM;
+      if (result != ERR_NONE && !reply_verification(result, session, 0u, 0.0f))
+        ++s_reply_drops;
       break;
+    }
 
     case CAN_FD_CMD_MCU_TEMP_CALIB:
       if ((payload_len >= 2u) && can_fd_custom_require_disabled())
@@ -1052,8 +1147,6 @@ static bool can_fd_custom_init(uint16_t node_id)
   s_request_unicast = false;
   s_reply_head = s_reply_tail = s_reply_count = 0u;
   s_reply_drops = 0u;
-  s_align_pending = s_verify_pending = false;
-  ident_protocol_reset();
   s_mcu_temp_cal_c = 0.0f;
   s_report_interval_us = 1000000u / (uint32_t)CAN_FD_REPORT_HZ_DEFAULT;
   s_saved_report_interval_us = s_report_interval_us;
@@ -1077,7 +1170,7 @@ static void can_fd_custom_on_rx(const comm_frame_t *frame)
     return;
   }
 
-  if (!can_fd_custom_is_for_this_node(frame->id))
+  if (!can_fd_custom_id_match(frame->id))
   {
     return;
   }
@@ -1090,8 +1183,7 @@ static void can_fd_custom_on_rx(const comm_frame_t *frame)
   {
     if (cmd >= CAN_FD_CMD_IAP_ENTER)
     {
-      if (cal_alignment_active(s_motor)) (void)mc_disable();
-    foc_fsm_stop_identification(s_motor);
+      mc_stop_calibration();
       foc_sweep_stop(s_motor, SWEEP_STOP);
       can_fd_iap_on_rx(frame);
     }
@@ -1100,23 +1192,23 @@ static void can_fd_custom_on_rx(const comm_frame_t *frame)
 
   if (cmd >= CAN_FD_CMD_IAP_ENTER)
   {
-    if (cal_alignment_active(s_motor)) (void)mc_disable();
-    foc_fsm_stop_identification(s_motor);
+    mc_stop_calibration();
     foc_sweep_stop(s_motor, SWEEP_STOP);
     can_fd_iap_on_rx(frame);
     return;
   }
 
-  if (cmd >= IDENT_CMD_CONTROL && cmd <= IDENT_CMD_APPLY && frame->id != s_node_id) return;
-  if (cmd == CAN_FD_CMD_VERIFY_ELECTRICAL && frame->id != s_node_id) return;
-  if ((cmd == CAN_FD_CMD_GET_SPEED_LIMITS || cmd == CAN_FD_CMD_SET_CURRENT_SOFT_SPEED) && frame->id != s_node_id) return;
-  if (cmd >= SWEEP_CMD_CONTROL && cmd <= SWEEP_CMD_RESULT && frame->id != s_node_id) return;
-  if (cmd == CAN_FD_CMD_ALIGN_ELECTRIC_ANGLE && frame->id != s_node_id) return;
-  s_request_unicast = (frame->id == s_node_id);
+  /* 对齐/辨识等不支持广播操作 */
+  if (frame->id != s_node_id &&
+      (cmd == CAN_FD_CMD_ALIGN_ELECTRIC_ANGLE || cmd == CAN_FD_CMD_VERIFY_ELECTRICAL ||
+       (cmd >= IDENT_CMD_CONTROL && cmd <= IDENT_CMD_APPLY) ||
+       cmd == CAN_FD_CMD_GET_SPEED_LIMITS || cmd == CAN_FD_CMD_SET_CURRENT_SOFT_SPEED ||
+       (cmd >= SWEEP_CMD_CONTROL && cmd <= SWEEP_CMD_RESULT))) return;
+
+  s_request_unicast = (frame->id == s_node_id); /* 请求是否为单播 */
+
   if (cmd == CAN_FD_CMD_COMMAND_ACK) return; /* response-only; no ACK loops */
-  can_fd_alignment_poll();
-  can_fd_identification_poll();
-  can_fd_verification_poll();
+
   can_fd_custom_handle_command(cmd, payload, payload_len);
   if (s_request_unicast && !can_fd_iap_is_active())
   {
@@ -1134,6 +1226,7 @@ static void can_fd_custom_poll(void)
   uint16_t now = (uint16_t)board_time_us();
   uint16_t delta = (uint16_t)(now - s_report_clock);
   s_report_clock = now;
+
   /* Accumulate across the 65.536 ms hardware wrap. Saturate while TX is busy
    * so status is sent once when available, never as a catch-up burst. */
   if (s_report_elapsed < 1000000u) s_report_elapsed += delta;
@@ -1141,16 +1234,16 @@ static void can_fd_custom_poll(void)
   can_fd_iap_poll();
   can_fd_debug_clock();
   can_fd_custom_flush_reply();
-  can_fd_alignment_poll();
-  can_fd_identification_poll();
-  can_fd_verification_poll();
-  if (s_reply_count != 0u) return; /* replies before periodic telemetry */
+  // 若回复队列非空，则不执行周期上报
+  if (s_reply_count != 0u) return;
 
   /* Debug owns high-rate reporting; retain 5 Hz status for fault/enable supervision. */
-  report_interval = s_debug_mask ? 200000u : s_report_interval_us;
+  report_interval = s_debug_mask ? 200000u : s_report_interval_us; // 调试模式下，上报周期为 200ms
+  // 若使能 sweep, 则最小上报周期为 50ms, 若未使能 sweep, 则上报周期为 report_interval
   report_interval = sweep_protocol_report_interval(report_interval, recording);
   if (report_interval == 0u)
   {
+    /* 未使能 sweep 时只执行 debug 的 poll, sweep_protocol_poll 实际无用 */
     if (!recording) can_fd_debug_poll();
     sweep_protocol_poll(s_node_id, can_fd_custom_send_frame);
     return;

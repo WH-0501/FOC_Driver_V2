@@ -7,10 +7,11 @@ typedef struct {
   ident_error_t error;
   error_t completion_error; /* Frozen at hardware-off, not inferred from later fault state. */
   ident_result_t result;
+  ident_diagnostic_t diagnostic;
   uint32_t elapsed_ms;
 } foc_ident_status_t;
 void foc_ident_defaults(motor_handle_t *m, ident_config_t *cfg);
-/* FSM lifecycle internals, both called under its IRQ lock:
+/* Foreground MC calls prepare and begin in short IRQ critical sections:
  * prepare reserves the engine without enabling PWM; begin releases ISR
  * execution after foreground driver wake-up. Neither changes the motor FSM. */
 error_t foc_ident_prepare(motor_handle_t *m, ident_mode_t mode, const ident_config_t *cfg);
@@ -18,9 +19,9 @@ bool foc_ident_begin(motor_handle_t *m);
 /* Sole context-release hook: called by motor_disarm/shutdown, no FSM/PWM calls. */
 void foc_ident_on_disarm(motor_handle_t *m);
 bool foc_ident_active(const motor_handle_t *m);
-/* FSM calibration states only: once per sample; caller handles terminal stages
- * by disarming in the same tick. This function never arms/disarms the driver. */
-ident_stage_t foc_ident_run_isr(motor_handle_t *m);
+/* One ISR tick. Returns true while the job is prepared or running.
+ * On false, the FSM handles completion and hardware disarm. */
+bool foc_ident_run_isr(motor_handle_t *m);
 void foc_ident_status(foc_ident_status_t *status);
 error_t foc_ident_apply(motor_handle_t *m);
 #endif

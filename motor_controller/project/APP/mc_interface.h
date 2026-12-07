@@ -4,6 +4,7 @@
 #include "datatypes.h"
 #include "motor_config.h"
 #include "FOC/foc_calibration.h"
+#include "FOC/identification/foc_identification.h"
 
 /** 从存储加载配置并初始化电机控制器（配置写入 motor_get_handler()->config）。 */
 error_t mc_init(void);
@@ -15,6 +16,7 @@ void mc_current_loop_isr(void);
  * unsupported mode. Call from the foreground, not from a control ISR. */
 error_t mc_set_ctrl_mode(control_mode_t mode);
 control_mode_t mc_get_ctrl_mode(void);
+/* Current motor execution state; does not describe a retained request/result. */
 fsm_state_t mc_get_fsm_state(void);
 
 error_t mc_enable(void);
@@ -23,6 +25,9 @@ error_t mc_disable(void);
 void mc_clear_pid_state(void);
 bool mc_is_enabled(void);
 
+/* Requested operation, not a second motor state. The type remains unchanged
+ * through FSM stage transitions and until the completion receiver accepts it.
+ * Numeric values are retained; NONE is invalid, ENCODER/ANTICOGGING unsupported. */
 typedef enum
 {
   MC_CAL_NONE = 0,
@@ -32,12 +37,42 @@ typedef enum
   MC_CAL_ELECTRICAL_ALIGN,
   MC_CAL_ANTICOGGING,
   MC_CAL_SEQUENCE, /* Electrical parameters only: Rs -> Ld/Lq -> flux. */
+  MC_CAL_ELECTRICAL_VERIFY,
 } mc_calibration_type_t;
+
+/* One foreground request; config is copied during prepare, never retained. */
+typedef struct {
+  mc_calibration_type_t type;
+  cal_elec_align_method_t method;
+  const ident_config_t *config;
+} mc_calibration_request_t;
+
+typedef struct {
+  mc_calibration_type_t type; /* Original request type, including after IDLE/FAULT. */
+  bool sample; /* Verification sample; otherwise a frozen terminal result. */
+  union {
+    cal_alignment_result_t alignment;
+    foc_ident_status_t identification;
+    cal_verify_sample_t sample;
+    cal_verify_result_t verification;
+  } data;
+} mc_calibration_event_t;
+
+/* Called only by mc_poll(), with interrupts enabled. Return true after taking
+ * ownership (e.g. copying into a TX queue), false to retry the same result.
+ * No reentrant start: request ownership is released AFTER this callback. */
+typedef bool (*mc_calibration_notify_fn)(const mc_calibration_event_t *, uint16_t tag);
+/* Call from the single foreground loop. ERR_NONE means execution was accepted. */
+error_t mc_request_calibration(const mc_calibration_request_t *request,
+                               mc_calibration_notify_fn notify, uint16_t tag);
+/* Stops identification only. True means its accepted request still owns a
+ * terminal notification, so callers must not synthesize another completion. */
+bool mc_stop_identification(void);
+/* Read-only alignment recovery: false while active; ERR_STATE if no result. */
+bool mc_alignment_result(cal_alignment_result_t *result);
 
 error_t mc_start_calibration(mc_calibration_type_t type);
 void mc_stop_calibration(void);
-bool mc_is_calibrating(void);
-mc_calibration_type_t mc_get_calibration_type(void);
 
 error_t mc_try_recover_from_fault(void);
 

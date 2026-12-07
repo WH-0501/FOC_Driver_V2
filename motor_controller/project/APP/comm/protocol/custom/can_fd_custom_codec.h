@@ -38,4 +38,10 @@ uint8_t can_fd_codec_fault_to_error(fault_t fault);
 
 uint8_t can_fd_codec_pad_canfd_len(uint8_t len);
 
+int32_t can_fd_rad_to_urad(float rad);
+
+int16_t can_fd_amp_to_ma(float amp);
+
+void can_fd_write_i32_be(uint8_t *p, int32_t v);
+
 #endif /* __CAN_FD_CUSTOM_CODEC_H__ */

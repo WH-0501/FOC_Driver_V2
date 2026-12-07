@@ -15,12 +15,13 @@ bool ident_engine_active(const ident_engine_t *e) {
 }
 void ident_engine_abort(ident_engine_t *e, ident_error_t error) {
   if (!ident_engine_active(e)) return;
+  e->diagnostic.failed_stage = (uint8_t)e->stage;
   e->error = error; e->stage = error == IDENT_OK ? IDENT_CANCELLED : IDENT_FAILED;
   e->result.valid = 0;
 }
 static void stage(ident_engine_t *e, ident_stage_t next) {
-  e->stage = next; e->tick = e->n = 0;
-  e->sum_i = e->sum_v = e->sum_i2 = e->sum_v2 = 0;
+  e->stage = next; e->tick = e->n = e->dc_tick = 0;
+  e->sum_i = e->sum_v = e->sum_i2 = e->l_first = 0;
   e->sum_s = e->sum_c = e->sum_vs = e->sum_vc = 0;
   e->vd_int = e->vq_int = 0;
 }
@@ -39,6 +40,7 @@ bool ident_engine_start(ident_engine_t *e, const ident_config_t *c, ident_mode_t
   memset(e, 0, sizeof(*e));
   e->cfg = *c; e->mode = mode; e->dt = dt; e->pole_pairs = (float)pp; e->origin = pos;
   e->period = (uint32_t)(1.0f / (dt * c->injection_hz) + 0.5f);
+  e->dc_period = (uint32_t)(0.01f / dt + 0.5f);
   if (mode == IDENT_FLUX) e->result = *seed;
   e->result.valid = 0;
   stage(e, mode == IDENT_FLUX ? IDENT_SPIN : IDENT_RS_LOW);
@@ -51,8 +53,17 @@ static void finish_rs(ident_engine_t *e) {
   float i = e->sum_i / (float)e->n, v = e->sum_v / (float)e->n;
   float target = e->cfg.current_a * (e->stage == IDENT_RS_LOW ? 0.5f : 1.0f);
   float variance = e->sum_i2 / (float)e->n - i*i;
-  if (fabsf(i-target) > 0.05f*target || variance > 0.0025f*target*target) {
-    ident_engine_abort(e, IDENT_SIGNAL); return;
+  ident_error_t error = fabsf(i-target) > 0.05f*target ? IDENT_RS_CURRENT :
+      variance > 0.0025f*target*target ? IDENT_RS_UNSTABLE : IDENT_OK;
+  e->diagnostic.rs_stage = (uint8_t)e->stage;
+  e->diagnostic.current_a = i; e->diagnostic.voltage_v = v;
+  e->diagnostic.spread_a = sqrtf(FMAX(0.0f, variance));
+  if (error != IDENT_OK) {
+    /* Keep regulating and remeasure a complete window, with a bounded deadline.
+     * Never accept an off-target current merely because its mean is measurable. */
+    if ((float)e->tick * e->dt >= 3.0f-e->dt) ident_engine_abort(e, error);
+    e->n = 0; e->sum_i = e->sum_i2 = e->sum_v = 0;
+    return;
   }
   if (e->stage == IDENT_RS_LOW) {
     e->low_i = i; e->low_v = v; stage(e, IDENT_RS_HIGH);
@@ -64,23 +75,33 @@ static void finish_rs(ident_engine_t *e) {
     stage(e, IDENT_LD);
   }
 }
-static void finish_l(ident_engine_t *e) {
+static void finish_l(ident_engine_t *e, bool last) {
   float n = (float)e->n;
   float i2 = 4.0f*(e->sum_s*e->sum_s + e->sum_c*e->sum_c)/(n*n);
   float v2 = 4.0f*(e->sum_vs*e->sum_vs + e->sum_vc*e->sum_vc)/(n*n);
-  float variance = e->sum_i2/n - (e->sum_i/n)*(e->sum_i/n);
   float z2, l, omega = PI2/(e->dt*(float)e->period);
-  /* Magnitude impedance avoids dependence on PWM/ADC phase delay. Require
-   * a measurable reactive component and predominantly sinusoidal response. */
-  if (!(i2 > 0.000025f) || variance > 0.65f*i2 || !(v2 > 0.00000001f)) {
-    ident_engine_abort(e, IDENT_SIGNAL); return;
+  /* Paired voltage/current phasors share the sample reference. Common timing
+   * rotation cancels in the magnitude ratio; do not gate on out-of-band noise. */
+  if (!(i2 > 0.000025f) || !(v2 > 0.00000001f)) {
+    ident_engine_abort(e, IDENT_L_SIGNAL); return;
   }
   z2 = v2/i2;
   if (!(z2 > 1.04f*e->result.rs*e->result.rs)) {
-    ident_engine_abort(e, IDENT_SIGNAL); return;
+    ident_engine_abort(e, IDENT_L_REACTIVE); return;
   }
   l = sqrtf(z2-e->result.rs*e->result.rs)/omega;
-  if (!range(l, 0.0000001f, 1)) { ident_engine_abort(e, IDENT_SIGNAL); return; }
+  if (!range(l, 0.0000001f, 1)) { ident_engine_abort(e, IDENT_L_REACTIVE); return; }
+  if (!last) {
+    e->l_first = l; e->n = 0;
+    e->sum_s = e->sum_c = e->sum_vs = e->sum_vc = 0;
+    return;
+  }
+  /* Two independent 32-cycle windows must agree; a drifting response cannot
+   * pass just because all 64 cycles happen to have a plausible mean. */
+  if (fabsf(l-e->l_first) > 0.1f*FMAX(l,e->l_first)) {
+    ident_engine_abort(e, IDENT_L_UNSTABLE); return;
+  }
+  l = 0.5f*(l+e->l_first);
   if (e->stage == IDENT_LD) { e->result.ld = l; stage(e, IDENT_LQ); }
   else {
     e->result.lq = l;
@@ -88,6 +109,7 @@ static void finish_l(ident_engine_t *e) {
     else { e->result.valid = 1; stage(e, IDENT_DONE); }
   }
 }
+
 ident_output_t ident_engine_step(ident_engine_t *e, const ident_sample_t *s) {
   ident_output_t out = {0, 0};
   float time, magnitude;
@@ -111,9 +133,22 @@ ident_output_t ident_engine_step(ident_engine_t *e, const ident_sample_t *s) {
                     (target-s->id)*e->dt, e->cfg.voltage_v);
     out.vd = e->vd_int;
     if (time >= 0.8f) {
-      e->sum_i += s->id; e->sum_i2 += s->id*s->id; e->sum_v += s->vd; e->n++;
+      /* Rs is a DC measurement. Evaluate 20 consecutive 10 ms block means,
+       * not the variance of raw PWM/ADC samples. AC Ld/Lq samples stay unfiltered.
+       * sum_s/sum_vs are block accumulators here, demodulators in the L stages. */
+      e->sum_s += s->id; e->sum_vs += s->vd;
+      if (++e->dc_tick >= e->dc_period) {
+        float i = e->sum_s / (float)e->dc_tick;
+        e->sum_i += i; e->sum_i2 += i*i;
+        e->sum_v += e->sum_vs / (float)e->dc_tick;
+        e->sum_s = e->sum_vs = 0; e->dc_tick = 0;
+        if (++e->n >= 20u) {
+          ident_stage_t previous = e->stage;
+          finish_rs(e);
+          if (e->stage != previous) { out.vd = 0; return out; }
+        }
+      }
     }
-    if (time >= 1.0f) { finish_rs(e); out.vd = 0; return out; }
   } else if (e->stage == IDENT_LD || e->stage == IDENT_LQ) {
     float phase = PI2 * (float)(e->tick % e->period)/(float)e->period;
     float sn, cs;
@@ -125,11 +160,15 @@ ident_output_t ident_engine_step(ident_engine_t *e, const ident_sample_t *s) {
     if (e->tick >= 32u*e->period) {
       e->sum_s += i*sn; e->sum_c += i*cs;
       e->sum_vs += v*sn; e->sum_vc += v*cs;
-      e->sum_i += i; e->sum_i2 += i*i; e->n++;
+      e->n++;
     }
     if (e->stage == IDENT_LD) out.vd = e->amplitude*sn;
     else out.vq = e->amplitude*sn;
-    if (e->tick + 1u >= 96u*e->period) { finish_l(e); return (ident_output_t){0, 0}; }
+    if (e->n >= 32u*e->period) {
+      ident_stage_t previous = e->stage;
+      finish_l(e, e->tick + 1u >= 96u*e->period);
+      if (e->stage != previous) return (ident_output_t){0, 0};
+    }
   } else {
     float ramp = FMIN(1.0f, time/2.0f);
     float target = e->cfg.speed_rad_s*(e->stage == IDENT_SPIN ? ramp : 1.0f);
@@ -148,28 +187,46 @@ ident_output_t ident_engine_step(ident_engine_t *e, const ident_sample_t *s) {
     out.vd = vd*scale; out.vq = vq*scale;
     /* Back-calculation prevents integrator wind-up at the vector limit. */
     e->vd_int += out.vd-vd; e->vq_int += out.vq-vq;
+    /* Quality supervision uses 10 ms means. Instantaneous current/speed/position
+     * trips above still run every sample; the PI and flux integral are unfiltered. */
+    e->sum_i += s->speed; e->sum_v += scale;
+    ++e->dc_tick;
+    if (e->dc_tick >= e->dc_period ||
+        (e->stage == IDENT_FLUX_SAMPLE && (float)(e->tick+1u)*e->dt >= 1.0f)) {
+      float speed = e->sum_i/(float)e->dc_tick;
+      float headroom = e->sum_v/(float)e->dc_tick;
+      e->sum_i = e->sum_v = 0; e->dc_tick = 0;
+      if (e->stage == IDENT_SPIN) {
+        if (time >= 3.0f && fabsf(speed-e->cfg.speed_rad_s) < 0.1f*e->cfg.speed_rad_s &&
+            headroom >= 0.99f) e->n++; else e->n = 0;
+        if ((float)(e->n*e->dc_period)*e->dt >= 0.5f) {
+          /* Continuous PI/output across the boundary. The next sample is the
+           * first integration interval; this boundary sample is not counted twice. */
+          e->stage = IDENT_FLUX_SAMPLE; e->tick = 0; e->n = 0;
+          e->first_iq = s->iq; e->flux_num = e->flux_den = 0;
+          e->min_speed = e->max_speed = speed;
+          return out;
+        }
+      } else {
+        if (headroom < 0.99f) return fail(e, IDENT_FLUX_VOLTAGE);
+        if (fabsf(speed-e->cfg.speed_rad_s) > 0.15f*e->cfg.speed_rad_s)
+          return fail(e, IDENT_FLUX_UNSTABLE);
+        e->min_speed = FMIN(e->min_speed, speed); e->max_speed = FMAX(e->max_speed, speed);
+      }
+    }
     if (e->stage == IDENT_SPIN) {
       if (time > 8.0f) return fail(e, IDENT_TIMEOUT);
-      if (time >= 3.0f && fabsf(s->speed-e->cfg.speed_rad_s) < 0.1f*e->cfg.speed_rad_s
-          && scale == 1.0f) e->n++; else e->n = 0;
-      if ((float)e->n*e->dt >= 0.5f) {
-        /* Preserve PI state across the sampling boundary. */
-        e->stage = IDENT_FLUX_SAMPLE; e->tick = 0; e->n = 0;
-        e->first_iq = s->iq; e->flux_num = e->flux_den = 0;
-        e->min_speed = e->max_speed = s->speed;
-        return out;
-      }
     } else {
       float omega = s->speed*e->pole_pairs;
-      if (scale < 1.0f || fabsf(s->speed-e->cfg.speed_rad_s) > 0.15f*e->cfg.speed_rad_s)
-        return fail(e, IDENT_SIGNAL);
-      e->min_speed = FMIN(e->min_speed, s->speed); e->max_speed = FMAX(e->max_speed, s->speed);
       e->flux_num += (s->vq-e->result.rs*s->iq-omega*e->result.ld*s->id)*e->dt;
       e->flux_den += omega*e->dt;
-      if (time >= 1.0f) {
-        float flux = (e->flux_num-e->result.lq*(s->iq-e->first_iq))/e->flux_den;
-        if (!range(flux, 0.000001f, 10) || e->max_speed-e->min_speed > 0.1f*e->cfg.speed_rad_s)
-          return fail(e, IDENT_SIGNAL);
+      if ((float)(e->tick+1u)*e->dt >= 1.0f) {
+        float flux;
+        if (e->max_speed-e->min_speed > 0.1f*e->cfg.speed_rad_s)
+          return fail(e, IDENT_FLUX_UNSTABLE);
+        if (!(e->flux_den > 0)) return fail(e, IDENT_FLUX_RESULT);
+        flux = (e->flux_num-e->result.lq*(s->iq-e->first_iq))/e->flux_den;
+        if (!range(flux, 0.000001f, 10)) return fail(e, IDENT_FLUX_RESULT);
         e->result.flux = flux; e->result.valid = e->mode == IDENT_ALL ? 3 : 2;
         stage(e, IDENT_DONE); return (ident_output_t){0, 0};
       }

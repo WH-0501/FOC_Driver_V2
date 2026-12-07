@@ -74,11 +74,20 @@ void cal_elec_align_cfg_default(cal_elec_align_cfg_t *cfg);
 
 /* Single motor job. Preparation/begin are foreground-only under the FSM
  * request lock. The control ISR calls step once after common sensing. */
+/* Passive alignment-only evidence. Peak sample is NOT the exact foreground
+ * protection sample; counters describe samples observed before disarm. */
+typedef struct {
+  uint32_t fault, peak_us, samples;
+  float current[3], threshold;
+  uint16_t raw[3], offset[3], over_count, max_run;
+  uint8_t peak_phase, end_phase, valid;
+} cal_alignment_diagnostic_t;
 typedef struct {
   error_t error;
   float theta_rad, offset_rad, probe_a;
   uint8_t method, flags;
   int8_t direction;
+  cal_alignment_diagnostic_t diagnostic;
 } cal_alignment_result_t;
 error_t cal_alignment_prepare(motor_handle_t *m, cal_elec_align_method_t method);
 bool cal_alignment_begin(motor_handle_t *m);
@@ -103,7 +112,9 @@ typedef struct {
 error_t cal_verification_prepare(motor_handle_t *m);
 /* Foreground consumes the ISR mailbox; terminal result is available after
  * hardware disarm and the last sample has been consumed. No callbacks in ISR. */
-bool cal_verification_sample(cal_verify_sample_t *sample);
+/* Peek with consume=false; acknowledge only after the receiver accepts it.
+ * consume=true permits sample=NULL to acknowledge without a second copy. */
+bool cal_verification_sample(cal_verify_sample_t *sample, bool consume);
 bool cal_verification_result(cal_verify_result_t *result);
 
 #endif

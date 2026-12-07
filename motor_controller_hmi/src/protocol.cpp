@@ -1,5 +1,6 @@
 #include "protocol.h"
 #include "identification.h"
+#include <QJsonArray>
 #include <QtEndian>
 #include <cmath>
 #include <limits>
@@ -558,6 +559,42 @@ QJsonObject response(quint8 c, const QByteArray &p, Version) {
         o["electrical_angle"] = qFromBigEndian<qint32>(p.constData() + 4) / 1e6;
         o["offset"] = qFromBigEndian<qint32>(p.constData() + 8) / 1e6;
         o["probe_iq"] = i16(p, 12) / 1000.0;
+        o["alignment_diagnostic_available"] = false;
+        if (p.size() >= 62 && quint8(p[14]) == 1 && quint8(p[61]) == 1) {
+            QJsonArray currents, raw, offsets;
+            float values[4]; bool finite = true;
+            for (int k = 0; k < 4; ++k) {
+                quint32 bits = qFromBigEndian<quint32>(p.constData() + (k < 3 ? 32 + 4*k : 56));
+                memcpy(&values[k], &bits, 4); finite &= std::isfinite(values[k]);
+                if (k < 3) {
+                    currents.append(values[k]);
+                    raw.append(qFromBigEndian<quint16>(p.constData() + 44 + 2*k));
+                    offsets.append(qFromBigEndian<quint16>(p.constData() + 50 + 2*k));
+                }
+            }
+            if (finite) {
+                const QStringList phases = {"空闲", "准备/唤醒", "初次锁定", "正向拖动", "反向拖动",
+                    "基准锁定", "移至验证点", "验证点锁定", "返回基准", "最终锁定", "双点第二点",
+                    "双点返回", "极性探针", "重新锁定", "HFI", "HFI 后锁定", "HFI 最终锁定",
+                    "角度校验", "撤压等待", "完成", "提交前锁定"};
+                auto phaseName = [&phases](int phase) {return phases.value(phase, QString("阶段 %1").arg(phase));};
+                int over = qFromBigEndian<quint16>(p.constData() + 28);
+                int run = qFromBigEndian<quint16>(p.constData() + 30);
+                auto count = [](int n) {return (n == 65535 ? QString("≥") : QString()) + QString::number(n);};
+                QJsonObject d{{"scope", "对齐关断前峰值样本；不是前台保护触发样本，也不是完整波形"},
+                    {"peak_phase", phaseName(quint8(p[15]))}, {"end_phase", phaseName(quint8(p[60]))},
+                    {"fault_bits", QString("0x%1").arg(qFromBigEndian<quint32>(p.constData()+16), 8, 16, QChar('0'))},
+                    {"peak_time_ms", qFromBigEndian<quint32>(p.constData()+20)/1000.0},
+                    {"observed_samples", double(qFromBigEndian<quint32>(p.constData()+24))},
+                    {"over_threshold_samples", count(over)}, {"max_consecutive_over_threshold", count(run)},
+                    {"phase_current_a", currents}, {"phase_sum_a", double(values[0])+values[1]+values[2]},
+                    {"adc_raw", raw}, {"adc_offset", offsets}, {"threshold_a", values[3]}};
+                o["alignment_diagnostic_available"] = true; o["alignment_diagnostic"] = d;
+                o["diagnostic_summary"] = QString("关断前峰值：%1 / %2 / %3 A；阈值 %4 A；超限样本 %5，最大连续 %6；峰值阶段：%7。单次峰值不能区分真实电流与采样干扰。")
+                    .arg(values[0], 0, 'f', 3).arg(values[1], 0, 'f', 3).arg(values[2], 0, 'f', 3)
+                    .arg(values[3], 0, 'f', 3).arg(count(over), count(run), phaseName(quint8(p[15])));
+            }
+        }
     }
     if (c >= 0xb9 && c <= 0xbb && p.size() == 62 && (p[0] >= 1 && p[0] <= 5)) {
         auto decoded = decodeDebug({1, QByteArray(1, 0) + QByteArray(1, char(c)) + p, 0});

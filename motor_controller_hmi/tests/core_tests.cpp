@@ -11,6 +11,36 @@ using namespace mt;
 class CoreTests : public QObject {
     Q_OBJECT
   private slots:
+    void alignmentCurrentEvidenceIsOptionalAndImmutableWireData() {
+        QByteArray p(62, 0); p[0]=20; p[14]=1; p[15]=3; p[60]=4; p[61]=1;
+        qToBigEndian<quint32>(4, p.data()+16);
+        qToBigEndian<quint32>(123456, p.data()+20);
+        qToBigEndian<quint32>(600000, p.data()+24);
+        qToBigEndian<quint16>(9, p.data()+28);qToBigEndian<quint16>(3, p.data()+30);
+        auto putFloat = [&p](int at,float value) {quint32 bits;memcpy(&bits,&value,4);qToBigEndian(bits,p.data()+at);};
+        putFloat(32, 1.6f);putFloat(36, -.8f);putFloat(40, -.8f);putFloat(56, 1.5f);
+        qToBigEndian<quint16>(1234,p.data()+46);qToBigEndian<quint16>(2048,p.data()+52);
+        auto o=response(0xab,p,Version::V2);auto d=o["alignment_diagnostic"].toObject();
+        QVERIFY(!o["ok"].toBool());QCOMPARE(o["error"].toInt(),20);
+        QVERIFY(o["alignment_diagnostic_available"].toBool());
+        QCOMPARE(d["fault_bits"].toString(),QString("0x00000004"));
+        QCOMPARE(d["peak_time_ms"].toDouble(),123.456);QCOMPARE(d["observed_samples"].toInt(),600000);
+        QCOMPARE(d["over_threshold_samples"].toString(),QString("9"));
+        QCOMPARE(d["max_consecutive_over_threshold"].toString(),QString("3"));
+        QCOMPARE(d["adc_raw"].toArray()[1].toInt(),1234);QCOMPARE(d["adc_offset"].toArray()[1].toInt(),2048);
+        QCOMPARE(d["threshold_a"].toDouble(),1.5);QVERIFY(std::abs(d["phase_sum_a"].toDouble())<1e-6);
+        QVERIFY(o["diagnostic_summary"].toString().contains("不是") || d["scope"].toString().contains("不是"));
+        qToBigEndian<quint16>(65535,p.data()+30);
+        QVERIFY(response(0xab,p,Version::V2)["alignment_diagnostic"].toObject()["max_consecutive_over_threshold"].toString().startsWith("≥"));
+        for(int size:{14,16,32,48,61}) {
+            auto legacy=response(0xab,p.left(size),Version::V2);
+            QCOMPARE(legacy["error"].toInt(),20);QVERIFY(!legacy["alignment_diagnostic_available"].toBool());
+        }
+        p[61]=0;QVERIFY(!response(0xab,p,Version::V2)["alignment_diagnostic_available"].toBool());
+        p[61]=1;p[14]=2;QVERIFY(!response(0xab,p,Version::V2)["alignment_diagnostic_available"].toBool());
+        p[14]=1;putFloat(32,std::numeric_limits<float>::quiet_NaN());
+        o=response(0xab,p,Version::V2);QCOMPARE(o["error"].toInt(),20);QVERIFY(!o["alignment_diagnostic_available"].toBool());
+    }
     void fftKeepsAcquisitionClockWhenHostBatchesFrames() {
         std::vector<Sample> samples;
         for (int i = 0; i < 1024; ++i) {

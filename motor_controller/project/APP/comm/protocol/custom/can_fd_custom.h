@@ -16,11 +16,15 @@
 
 /** 0xAB 应答电角：int32 大端，1 LSB = 1e-6 rad */
 #define CAN_FD_ALIGN_ANGLE_SCALE  1000000.0f
-#define CAN_FD_ALIGN_REPLY_LEN    14u
+#define CAN_FD_ALIGN_REPLY_LEN    62u
 #define CAN_FD_ALIGN_FLAG_OK      (1u << 0)  ///< align_ok
 #define CAN_FD_ALIGN_FLAG_FLIPPED (1u << 1)  ///< 本次翻转了 direction
 #define CAN_FD_ALIGN_FLAG_ENGAGED (1u << 2)  ///< 转子已吸合
 #define CAN_FD_ALIGN_FLAG_DONE    (1u << 3)  ///< electrical_align_done
+
+#define IDENT_CMD_CONTROL 0xC0u
+#define IDENT_CMD_STATUS  0xC1u
+#define IDENT_CMD_APPLY   0xC2u
 
 #define CAN_FD_REPORT_HZ_DEFAULT  1000u ///< 默认上报频率 1000Hz
 #define CAN_FD_REPORT_HZ_MAX      1000u ///< 最大上报频率 1000Hz
@@ -73,28 +77,28 @@ typedef enum
 #define CAN_FD_MOTOR_PARAM_REPLY_LEN  16u
 #define CAN_FD_MOTOR_PARAM_FLAG_ALIGN_DONE  (1u << 0)
   
-  CAN_FD_CMD_ALIGN_ELECTRIC_ANGLE = 0xAB,
-  CAN_FD_CMD_GET_SPEED_LIMITS = 0xB5,
-  CAN_FD_CMD_SET_CURRENT_SOFT_SPEED = 0xB6,
-  CAN_FD_CMD_VERIFY_ELECTRICAL = 0xB1,
-  CAN_FD_CMD_VERIFY_SAMPLE = 0xB2,
-  CAN_FD_CMD_MCU_TEMP_CALIB = 0xAC,
+  CAN_FD_CMD_ALIGN_ELECTRIC_ANGLE = 0xAB,   ///< 电角度校准命令
+  CAN_FD_CMD_GET_SPEED_LIMITS = 0xB5,       ///< 获取速度限制命令
+  CAN_FD_CMD_SET_CURRENT_SOFT_SPEED = 0xB6, ///< 设置当前软速度命令
+  CAN_FD_CMD_VERIFY_ELECTRICAL = 0xB1,      ///< 验证电气命令
+  CAN_FD_CMD_VERIFY_SAMPLE = 0xB2,          ///< 验证采样命令
+  CAN_FD_CMD_MCU_TEMP_CALIB = 0xAC,         ///< MCU温度校准命令
 
-  CAN_FD_CMD_KTH71_CAL_START = 0xAD,
-  CAN_FD_CMD_KTH71_CAL_STATUS = 0xAE,
-  CAN_FD_CMD_KTH71_CAL_STOP = 0xAF,
-  CAN_FD_CMD_KTH71_CAL_TRIGGER = 0xB0,
+  CAN_FD_CMD_KTH71_CAL_START = 0xAD,        ///< KTH71校准启动命令
+  CAN_FD_CMD_KTH71_CAL_STATUS = 0xAE,       ///< KTH71校准状态命令
+  CAN_FD_CMD_KTH71_CAL_STOP = 0xAF,         ///< KTH71校准停止命令
+  CAN_FD_CMD_KTH71_CAL_TRIGGER = 0xB0,      ///< KTH71校准触发命令
 
-  CAN_FD_CMD_IAP_ENTER = 0xF8,
-  CAN_FD_CMD_IAP_START = 0xF9,
-  CAN_FD_CMD_IAP_DATA = 0xFA,
-  CAN_FD_CMD_IAP_END = 0xFB,
-  CAN_FD_CMD_IAP_STATUS = 0xFC,
-  CAN_FD_CMD_IAP_FW_VERSION = 0xFD,
-  CAN_FD_CMD_IAP_VERIFY = 0xFE,
-  CAN_FD_CMD_IAP_RESET = 0xFF,
+  CAN_FD_CMD_IAP_ENTER = 0xF8,              ///< IAP进入命令
+  CAN_FD_CMD_IAP_START = 0xF9,              ///< IAP启动命令
+  CAN_FD_CMD_IAP_DATA = 0xFA,               ///< IAP数据命令
+  CAN_FD_CMD_IAP_END = 0xFB,                ///< IAP结束命令
+  CAN_FD_CMD_IAP_STATUS = 0xFC,             ///< IAP状态命令
+  CAN_FD_CMD_IAP_FW_VERSION = 0xFD,         ///< IAP固件版本命令
+  CAN_FD_CMD_IAP_VERIFY = 0xFE,             ///< IAP验证命令
+  CAN_FD_CMD_IAP_RESET = 0xFF,              ///< IAP重置命令
 
-  CAN_FD_CMD_PERIOD_REPORT = 0x00,
+  CAN_FD_CMD_PERIOD_REPORT = 0x00,          ///< 周期上报命令
 } can_fd_cmd_t;
 
 /** 获取自定义 CAN-FD 协议插件（绑定 AT32 CAN 传输层）。 */

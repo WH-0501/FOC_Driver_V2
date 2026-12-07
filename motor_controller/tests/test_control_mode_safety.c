@@ -4,6 +4,7 @@
 #include "control_mode.h"
 #include "motor.h"
 #include "foc_fsm.h"
+#include "mc_interface.h"
 #include "foc_fault.h"
 #include "common.h"
 /* Compile twice: production servo/calibration and sweep-only dispatch. */
@@ -14,18 +15,21 @@ static bool s_auto_align_pending;
 static bool ident_running;
 static unsigned ident_calls;
 bool foc_ident_active(const motor_handle_t *m) { (void)m; return ident_running; }
-ident_stage_t foc_ident_run_isr(motor_handle_t *m) { (void)m; ++ident_calls; ident_running=false; return IDENT_DONE; }
+bool foc_ident_run_isr(motor_handle_t *m) { (void)m; ++ident_calls; ident_running=false; return false; }
 bool mc_kth71_cal_active(void) { return false; }
 error_t foc_ident_prepare(motor_handle_t *m,ident_mode_t mode,const ident_config_t *cfg) {
   (void)m; (void)mode; (void)cfg; assert(0); return ERR_NOT_IMPL;
 }
 bool foc_ident_begin(motor_handle_t *m) { (void)m;assert(0);return false; }
+void foc_ident_on_disarm(motor_handle_t *m) { (void)m;ident_running=false; }
+void foc_ident_status(foc_ident_status_t *s) { memset(s,0,sizeof(*s)); }
 static unsigned irq_mask, arm_calls;
 static bool in_isr, arm_fails;
 static void (*during_arm)(void), (*after_arm)(void);
 uint32_t __get_PRIMASK(void) { return irq_mask; }
 void __disable_irq(void) { irq_mask=1; }
 void __set_PRIMASK(uint32_t value) { irq_mask=value; }
+void __DMB(void) {}
 enum { MC_KTH71_CAL_PHASE_IDLE, MC_KTH71_CAL_PHASE_ANLC };
 static struct { unsigned phase; } s_kth71_cal;
 static unsigned encoder_stops;
@@ -47,6 +51,10 @@ bool cal_alignment_step(motor_handle_t *m) { (void)m;return false; }
 error_t cal_alignment_prepare(motor_handle_t *m,cal_elec_align_method_t method) { (void)m;(void)method;return ERR_NOT_IMPL; }
 error_t cal_verification_prepare(motor_handle_t *m) { (void)m;return ERR_NOT_IMPL; }
 bool cal_alignment_begin(motor_handle_t *m) { (void)m;return false; }
+void cal_alignment_on_disarm(motor_handle_t *m) { (void)m; }
+bool cal_alignment_result(cal_alignment_result_t *r) { (void)r;return false; }
+bool cal_verification_sample(cal_verify_sample_t *s,bool consume) { (void)s;(void)consume;return false; }
+bool cal_verification_result(cal_verify_result_t *r) { (void)r;return false; }
 
 static motor_handle_t motor;
 static motor_runtime_t runtime;
@@ -61,7 +69,7 @@ void gate_driver_exit_sleep(void *gate) { (void)gate;assert(0); }
 motor_handle_t *motor_get_handler(void) { return &motor; }
 motor_runtime_t *motor_runtime(motor_handle_t *m) { return m==&motor ? &runtime:NULL; }
 bool motor_is_armed(const motor_handle_t *m) { (void)m;return armed!=0; }
-void motor_disarm(motor_handle_t *m) { runtime.run_enable=MOTOR_RUN_OFF; ident_running=false; ++disarms;armed=0;m->out.pwm_enable=0; }
+void motor_disarm(motor_handle_t *m) { runtime.run_enable=MOTOR_RUN_OFF; ++disarms;armed=0;m->out.pwm_enable=0;foc_fsm_on_disarm(m); }
 void motor_shutdown(motor_handle_t *m) { motor_disarm(m); }
 void motor_arm(motor_handle_t *m) {
   assert(!in_isr && !irq_mask);++arm_calls;
@@ -238,13 +246,13 @@ int main(void) {
   assert(mc_enable()==ERR_NONE);control_tick(&motor);
   assert(armed && current_calls==3 && applied_iq==0 && !position_calls && !speed_calls);
   assert(mc_disable()==ERR_NONE);
-  motor.fsm=STATE_RSLS_CALIBRATION;ident_running=true;
+  motor.fsm=STATE_IDENTIFICATION;ident_running=true;
   control_tick(&motor);
   assert(ident_calls==1 && motor.fsm==STATE_IDLE && current_calls==3);
   puts("PASS sweep dispatch: unchanged mode API, zero-current wait, exclusive sweep, independent calibration");
   return 0;
 #else
-  reset();motor.fsm=STATE_RSLS_CALIBRATION;ident_running=true;
+  reset();motor.fsm=STATE_IDENTIFICATION;ident_running=true;
   position_calls=speed_calls=current_calls=0;
   control_tick(&motor);
   assert(ident_calls==1 && motor.fsm==STATE_IDLE && !position_calls && !speed_calls && !current_calls);

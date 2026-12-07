@@ -614,11 +614,6 @@
               <FilePath>..\APP\FOC\identification\foc_identification.c</FilePath>
             </File>
             <File>
-              <FileName>ident_protocol.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>..\APP\FOC\identification\ident_protocol.c</FilePath>
-            </File>
-            <File>
               <FileName>foc_fault.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\APP\FOC\foc_fault.c</FilePath>

@@ -45,7 +45,7 @@ for name in ('motor_disarm', 'motor_shutdown'):
 protocol = (app / 'comm/protocol/custom/can_fd_custom.c').read_text(encoding='utf-8')
 assert 'foc_sweep_stop(m, SWEEP_COMMAND)' in function(protocol, 'can_fd_custom_apply_curr')
 assert 's_request_unicast && sweep_protocol_handle' in protocol
-assert 'cmd <= SWEEP_CMD_RESULT && frame->id != s_node_id' in protocol
+# Broadcast/unicast routing is executed by run_command_ack_tests.py.
 assert 'foc_sweep_check_voltage' not in foc and 'foc_sweep_inject' not in foc
 assert 'if (foc_sweep_is_active(m)) foc_sweep_run_isr' in foc
 

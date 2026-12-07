@@ -63,6 +63,14 @@ static error_t mc_runtime_start(void)
 
 static bool s_auto_align_pending;
 
+/* Foreground only. A receiver reserves the algorithm result until it accepts it. */
+static struct
+{
+  mc_calibration_notify_fn notify;
+  uint16_t tag;
+  uint8_t type;
+} s_calibration_reply;
+
 error_t mc_init(void)
 {
   error_t ret;
@@ -96,6 +104,7 @@ error_t mc_init(void)
     return ERR_OFFSET_CAL;
   }
 
+  s_calibration_reply.notify = NULL;
   s_auto_align_pending = m->config.auto_align_electrical;
   ret = mc_runtime_start();
   if (ret != ERR_NONE)
@@ -106,6 +115,41 @@ error_t mc_init(void)
   return ERR_NONE;
 }
 
+static void mc_deliver_calibration_result(motor_handle_t *m)
+{
+  mc_calibration_event_t event;
+
+  if (!s_calibration_reply.notify) return;
+  event.type = (mc_calibration_type_t)s_calibration_reply.type;
+  event.sample = false;
+
+  switch (event.type)
+  {
+    case MC_CAL_ELECTRICAL_ALIGN:
+      if (!cal_alignment_result(&event.data.alignment)) return;
+      break;
+    case MC_CAL_ELECTRICAL_VERIFY:
+      if (cal_verification_sample(&event.data.sample, false))
+      {
+        event.sample = true;
+        if (s_calibration_reply.notify(&event, s_calibration_reply.tag))
+          (void)cal_verification_sample(NULL, true);
+        return;
+      }
+      if (!cal_verification_result(&event.data.verification)) return;
+      break;
+    default:
+      /* The ISR releases the context after disarm. New starts are foreground
+       * only and are blocked until this receiver accepts the result. */
+      if (foc_ident_active(m)) return;
+      foc_ident_status(&event.data.identification);
+      break;
+  }
+
+  if (s_calibration_reply.notify(&event, s_calibration_reply.tag))
+    s_calibration_reply.notify = NULL;
+}
+
 void mc_poll(void)
 {
   motor_handle_t *m = motor_get_handler();
@@ -113,6 +157,7 @@ void mc_poll(void)
   foc_sense_poll_vbus(m);
   mc_kth71_cal_service();
   motor_fault_protect(m);
+  mc_deliver_calibration_result(m);
   if (s_auto_align_pending) {
     s_auto_align_pending = false;
     if (m->fsm == STATE_IDLE && !motor_is_armed(m))
@@ -154,48 +199,118 @@ error_t mc_enable(void)
   return foc_fsm_request_running(motor_get_handler());
 }
 
-static mc_calibration_type_t mc_fsm_state_to_cal_type(fsm_state_t state)
+error_t mc_request_calibration(const mc_calibration_request_t *request,
+                               mc_calibration_notify_fn notify, uint16_t tag)
 {
-  switch (state)
+  motor_handle_t *m = motor_get_handler();
+  fsm_state_t entry = STATE_ELECTRICAL_ALIGNMENT;
+  uint32_t irq;
+  error_t err;
+
+  s_auto_align_pending = false;
+  if (!request) return ERR_NULL;
+  if (s_calibration_reply.notify || mc_kth71_cal_active()) return ERR_CALIBRATING;
+
+  irq = __get_PRIMASK();
+  __disable_irq();
+  if (foc_ident_active(m) || cal_alignment_active(m))
   {
-    case STATE_ENCODER_CALIBRATION:
-      return MC_CAL_ENCODER;
-    case STATE_RSLS_CALIBRATION:
-      return MC_CAL_RSLS;
-    case STATE_FLUX_CALIBRATION:
-      return MC_CAL_FLUX;
-    case STATE_ELECTRICAL_ALIGNMENT:
-      return MC_CAL_ELECTRICAL_ALIGN;
-    case STATE_ANTICOGGING:
-      return MC_CAL_ANTICOGGING;
-    default:
-      return MC_CAL_NONE;
+    __set_PRIMASK(irq);
+    return ERR_CALIBRATING;
   }
+  switch (request->type)
+  {
+    case MC_CAL_RSLS:
+    case MC_CAL_FLUX:
+    case MC_CAL_SEQUENCE:
+    {
+      ident_mode_t mode = IDENT_RSLS;
+      if (request->type == MC_CAL_FLUX) mode = IDENT_FLUX;
+      if (request->type == MC_CAL_SEQUENCE) mode = IDENT_ALL;
+      err = foc_ident_prepare(m, mode, request->config);
+      entry = STATE_IDENTIFICATION;
+      break;
+    }
+    case MC_CAL_ELECTRICAL_ALIGN:
+      err = cal_alignment_prepare(m, request->method);
+      break;
+    case MC_CAL_ELECTRICAL_VERIFY:
+      err = cal_verification_prepare(m);
+      break;
+    case MC_CAL_ENCODER:
+    case MC_CAL_ANTICOGGING:
+      err = ERR_NOT_IMPL;
+      break;
+    default:
+      err = ERR_CAL_TYPE;
+      break;
+  }
+  if (err == ERR_NONE) foc_fsm_next_state(m, entry);
+  __set_PRIMASK(irq);
+  if (err != ERR_NONE) return err;
+
+  m->out.duty_a = m->out.duty_b = m->out.duty_c = 0;
+  motor_arm(m);
+
+  irq = __get_PRIMASK();
+  __disable_irq();
+  /**
+   * 检查是否已进入目标状态
+   *   - 若未进入，则根据目标状态调用对应开始函数
+   *     - 辨识: foc_ident_begin(m)
+   *     - 电角度对齐: cal_alignment_begin(m)
+   *   - 若未进入，并且 begin 执行失败，则 disarm，并置位 err
+   */
+  if (m->fsm != entry ||
+      !(entry == STATE_IDENTIFICATION ? foc_ident_begin(m) : cal_alignment_begin(m)))
+  {
+    motor_disarm(m);
+    if (m->fsm == entry)
+      foc_fsm_next_state(m, motor_fault_is_latched(m) ? STATE_FAULT : STATE_IDLE);
+    err = motor_fault_is_latched(m) ? ERR_FAULT_LATCHED : ERR_STATE;
+  }
+  __set_PRIMASK(irq);
+
+  if (err == ERR_NONE && notify)
+  {
+    s_calibration_reply.type = (uint8_t)request->type;
+    s_calibration_reply.tag = tag;
+    s_calibration_reply.notify = notify;
+  }
+  return err;
 }
 
 error_t mc_start_calibration(mc_calibration_type_t type)
 {
+  mc_calibration_request_t r = {type, CAL_ELEC_ALIGN_METHOD_DEFAULT, NULL};
+  return mc_request_calibration(&r, NULL, 0u);
+}
+
+bool mc_stop_identification(void)
+{
   motor_handle_t *m = motor_get_handler();
+  uint32_t irq = __get_PRIMASK();
 
-  if (type == MC_CAL_SEQUENCE || type == MC_CAL_RSLS || type == MC_CAL_FLUX)
-    return foc_fsm_start_identification(m, type == MC_CAL_SEQUENCE ? IDENT_ALL :
-                          type == MC_CAL_RSLS ? IDENT_RSLS : IDENT_FLUX, NULL);
+  __disable_irq();
+  if (foc_ident_active(m) || (m->fsm == STATE_IDENTIFICATION && motor_is_armed(m)))
+    motor_disarm(m);
+  if (m->fsm == STATE_IDENTIFICATION)
+    foc_fsm_next_state(m, motor_fault_is_latched(m) ? STATE_FAULT : STATE_IDLE);
+  __set_PRIMASK(irq);
 
-  if (motor_fault_is_latched(m) || (m->fsm == STATE_FAULT))
-  {
-    return ERR_FAULT_LATCHED;
-  }
+  return s_calibration_reply.notify &&
+         s_calibration_reply.type != MC_CAL_ELECTRICAL_ALIGN &&
+         s_calibration_reply.type != MC_CAL_ELECTRICAL_VERIFY;
+}
 
-  if (m->fsm != STATE_IDLE)
-  {
-    return ERR_STATE;
-  }
-
-  if (mc_kth71_cal_active()) return ERR_CALIBRATING;
-  if (type == MC_CAL_ENCODER || type == MC_CAL_ANTICOGGING)
-    return ERR_NOT_IMPL;
-  if (type == MC_CAL_ELECTRICAL_ALIGN) return mc_start_electrical_alignment(CAL_ELEC_ALIGN_METHOD_DEFAULT);
-  return ERR_CAL_TYPE;
+bool mc_alignment_result(cal_alignment_result_t *r)
+{
+  if (!r) return false;
+  if (cal_alignment_result(r)) return true;
+  if (cal_alignment_active(motor_get_handler())) return false;
+  *r = (cal_alignment_result_t){.error = ERR_STATE};
+  r->method = 0xFFu;
+  return true;
 }
 
 void mc_stop_calibration(void)
@@ -204,16 +319,6 @@ void mc_stop_calibration(void)
   s_auto_align_pending = false;
   if (foc_fsm_is_calibrating(m->fsm) || foc_ident_active(m) || cal_alignment_active(m))
     (void)mc_disable();
-}
-
-bool mc_is_calibrating(void)
-{
-  return foc_fsm_is_calibrating(motor_get_handler()->fsm);
-}
-
-mc_calibration_type_t mc_get_calibration_type(void)
-{
-  return mc_fsm_state_to_cal_type(motor_get_handler()->fsm);
 }
 
 error_t mc_disable(void)
@@ -340,14 +445,13 @@ error_t mc_set_joint_origin(void)
 
 error_t mc_start_electrical_alignment(cal_elec_align_method_t method)
 {
-  s_auto_align_pending = false;
-  return foc_fsm_start_alignment(motor_get_handler(), method);
+  mc_calibration_request_t r = {MC_CAL_ELECTRICAL_ALIGN, method, NULL};
+  return mc_request_calibration(&r, NULL, 0u);
 }
 
 error_t mc_start_electrical_verification(void)
 {
-  s_auto_align_pending = false;
-  return foc_fsm_start_verification(motor_get_handler());
+  return mc_start_calibration(MC_CAL_ELECTRICAL_VERIFY);
 }
 
 bool mc_kth71_cal_active(void)

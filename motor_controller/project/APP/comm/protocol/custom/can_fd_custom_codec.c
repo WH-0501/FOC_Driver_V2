@@ -334,3 +334,71 @@ uint8_t can_fd_codec_pad_canfd_len(uint8_t len)
 
   return 64u;
 }
+
+int32_t can_fd_rad_to_urad(float rad)
+{
+  float scaled;
+
+  if (rad != rad)
+  {
+    return 0;
+  }
+
+  scaled = rad * CAN_FD_ALIGN_ANGLE_SCALE;
+  if (scaled >= 2147483647.0f)
+  {
+    return 2147483647;
+  }
+  if (scaled <= -2147483648.0f)
+  {
+    return (int32_t)(-2147483647 - 1);
+  }
+  if (scaled >= 0.0f)
+  {
+    scaled += 0.5f;
+  }
+  else
+  {
+    scaled -= 0.5f;
+  }
+  return (int32_t)scaled;
+}
+
+int16_t can_fd_amp_to_ma(float amp)
+{
+  float ma;
+
+  if (amp != amp)
+  {
+    return 0;
+  }
+
+  ma = amp * 1000.0f;
+  if (ma >= 32767.0f)
+  {
+    return 32767;
+  }
+  if (ma <= -32768.0f)
+  {
+    return (int16_t)(-32767 - 1);
+  }
+  if (ma >= 0.0f)
+  {
+    ma += 0.5f;
+  }
+  else
+  {
+    ma -= 0.5f;
+  }
+  return (int16_t)ma;
+}
+
+void can_fd_write_i32_be(uint8_t *p, int32_t v)
+{
+  uint32_t u = (uint32_t)v;
+
+  p[0] = (uint8_t)(u >> 24);
+  p[1] = (uint8_t)(u >> 16);
+  p[2] = (uint8_t)(u >> 8);
+  p[3] = (uint8_t)u;
+}

@@ -155,7 +155,18 @@ void IdentificationDialog::acceptStatus(const QJsonObject &o) {
         (o["ld"].toDouble()+o["lq"].toDouble())*500,o["flux"].toDouble()};
     for(int i=0;i<5;++i)results_->item(i,1)->setText(stage==7&&(mask&(i==4?2:1))?QString::number(vals[i],'g',6):"—");
     if(stage==7&&old!=7)message(eligible_?"辨识完成。检查结果后可应用到 RAM，再保存到 Flash。":"设备留有辨识结果，仅供查看；本窗口未确认本轮启动，不能应用旧结果。");
-    if(stage==8)message("辨识失败："+identificationError(o["ident_error"].toInt())+"。原参数未被覆盖。");
+    if(stage==8) {
+        const int failedStage=o["failed_stage"].toInt();
+        QString detail=(failedStage?identificationStage(failedStage)+"：":QString())+
+            identificationError(o["ident_error"].toInt());
+        if(o["rs_stage"].toInt())detail+=QString("\n最近 Rs 测量（%1）：平均 Id %2 A，10 ms 均值波动 %3 A，平均 Ud %4 V。")
+            .arg(identificationStage(o["rs_stage"].toInt())).arg(o["rs_current_a"].toDouble(),0,'f',4)
+            .arg(o["rs_spread_a"].toDouble(),0,'f',4).arg(o["rs_voltage_v"].toDouble(),0,'f',4);
+        message("辨识失败："+detail+"\n原参数未被覆盖。");
+        if(failedStage)phase_->setText(QString("失败于 %1 · %2 s").arg(identificationStage(failedStage))
+            .arg(o["elapsed_ms"].toDouble()/1000,0,'f',2));
+        if(failedStage)progress_->setValue(qBound(0,failedStage-(runMode_==2?5:1),total));
+    }
     if(stage==9)message("设备已确认取消辨识；原参数未被覆盖。");
 }
 void IdentificationDialog::replied(quint64 token,quint32 n,int cmd,const QJsonObject &o) {

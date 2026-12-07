@@ -1,10 +1,9 @@
-#include <stdio.h>
 #include "foc_fsm.h"
 #include "foc.h"
 #include "control_mode.h"
 #include "motor.h"
-#include "mc_interface.h"
 #include "foc_fault.h"
+#include "foc_calibration.h"
 #include "foc_pid.h"
 #include "board.h"
 #include "identification/foc_identification.h"
@@ -13,22 +12,16 @@
 #define FOC_DEFAULT_CTRL_MODE CTRL_MODE_SPEED_OPEN_LOOP
 #endif
 
-static bool is_identification(fsm_state_t state)
-{
-  return state == STATE_RSLS_CALIBRATION || state == STATE_FLUX_CALIBRATION;
-}
-
 static void foc_fsm_on_exit(motor_handle_t *m, fsm_state_t state, fsm_state_t next)
 {
-  if (state == STATE_RUNNING && next != STATE_RUNNING && next != STATE_IDLE &&
-      motor_runtime(m)->run_enable != MOTOR_RUN_OFF)
+  /* IDLE disarms on entry. Other transitions release the active output. */
+  if (state == next || next == STATE_IDLE) return;
+  if ((state == STATE_RUNNING && motor_runtime(m)->run_enable != MOTOR_RUN_OFF) ||
+      (state == STATE_ELECTRICAL_ALIGNMENT && cal_alignment_active(m)) ||
+      (state == STATE_IDENTIFICATION && foc_ident_active(m)))
+  {
     motor_disarm(m);
-  /* Rs/Ls -> flux keeps the context. IDLE's own entry disarms once. Other
-   * exits must release a still-active measurement before entering the target. */
-  if (state == STATE_ELECTRICAL_ALIGNMENT && next != state && next != STATE_IDLE &&
-      cal_alignment_active(m)) motor_disarm(m);
-  if (is_identification(state) && !is_identification(next) &&
-      next != STATE_IDLE && foc_ident_active(m)) motor_disarm(m);
+  }
 }
 
 static void foc_fsm_on_enter(motor_handle_t *m, fsm_state_t state)
@@ -82,33 +75,19 @@ static void foc_fsm_on_run(motor_handle_t *m, fsm_state_t state, bool outer_tick
     case STATE_IDLE:
       /* 等待 mc_enable / foc_fsm_request_running 显式请求，不自动进入标定链 */
       break;
-    case STATE_RSLS_CALIBRATION:
-    case STATE_FLUX_CALIBRATION:
+    case STATE_IDENTIFICATION:
+    case STATE_ELECTRICAL_ALIGNMENT:
     {
-      ident_stage_t stage = foc_ident_run_isr(m);
+      bool running = state == STATE_IDENTIFICATION ? foc_ident_run_isr(m) : cal_alignment_step(m);
       if (motor_fault_is_latched(m))
       {
         foc_on_fault_latched(m);
       }
-      else if (stage == IDENT_SPIN || stage == IDENT_FLUX_SAMPLE)
+      else if (!running)
       {
-        foc_fsm_next_state(m, STATE_FLUX_CALIBRATION);
-      }
-      else if (stage < IDENT_RS_LOW || stage > IDENT_LQ)
-      {
-        /* Completed, cancelled, failed, or entered without a prepared job. */
-        /* External disarm may already have released this job. */
-        if (foc_ident_active(m) || motor_is_armed(m)) motor_disarm(m);
-        foc_fsm_next_state(m, STATE_IDLE);
-      }
-      break;
-    }
-    case STATE_ELECTRICAL_ALIGNMENT:
-    {
-      bool running = cal_alignment_step(m);
-      if (motor_fault_is_latched(m)) foc_on_fault_latched(m);
-      else if (!running) {
-        if (cal_alignment_active(m) || motor_is_armed(m)) motor_disarm(m);
+        if (motor_is_armed(m) ||
+            (state == STATE_IDENTIFICATION ? foc_ident_active(m) : cal_alignment_active(m)))
+          motor_disarm(m);
         foc_fsm_next_state(m, STATE_IDLE);
       }
       break;
@@ -183,82 +162,12 @@ void foc_fsm_next_state(motor_handle_t *m, fsm_state_t next_state)
   if (rt != NULL) rt->fsm_enter_pending = 1u;
 }
 
-error_t foc_fsm_start_identification(motor_handle_t *m, ident_mode_t mode,
-                                     const ident_config_t *cfg)
+void foc_fsm_on_disarm(motor_handle_t *m)
 {
-  uint32_t irq;
-  error_t err;
-  fsm_state_t entry = mode == IDENT_FLUX ? STATE_FLUX_CALIBRATION : STATE_RSLS_CALIBRATION;
-  if (m == NULL) return ERR_NULL;
-
-  /* Publish context and state together. No PWM or waiting in this section. */
-  irq = __get_PRIMASK(); __disable_irq();
-  err = mc_kth71_cal_active() ? ERR_CALIBRATING : foc_ident_prepare(m, mode, cfg);
-  if (err == ERR_NONE) foc_fsm_next_state(m, entry);
-  __set_PRIMASK(irq);
-  if (err != ERR_NONE) return err;
-
-  /* Foreground only: gate-driver wake-up can take milliseconds. */
-  m->out.duty_a = m->out.duty_b = m->out.duty_c = 0;
-  motor_arm(m);
-
-  irq = __get_PRIMASK(); __disable_irq();
-  if (m->fsm != entry || !foc_ident_begin(m))
-  {
-    /* Wake-up may have completed after an earlier stop: always turn it off.
-     * The notification also aborts/releases any remaining context. */
-    motor_disarm(m);
-    /* A newer request/fault always wins over this failed start. */
-    if (m->fsm == entry)
-      foc_fsm_next_state(m, motor_fault_is_latched(m) ? STATE_FAULT : STATE_IDLE);
-    err = ERR_STATE;
-  }
-  __set_PRIMASK(irq);
-  return err;
-}
-
-static error_t start_alignment(motor_handle_t *m, cal_elec_align_method_t method, bool verify)
-{
-  uint32_t irq;
-  error_t err;
-  if (m == NULL) return ERR_NULL;
-  irq = __get_PRIMASK(); __disable_irq();
-  err = mc_kth71_cal_active() ? ERR_CALIBRATING :
-      (verify ? cal_verification_prepare(m) : cal_alignment_prepare(m, method));
-  if (err == ERR_NONE) foc_fsm_next_state(m, STATE_ELECTRICAL_ALIGNMENT);
-  __set_PRIMASK(irq);
-  if (err != ERR_NONE) return err;
-  m->out.duty_a = m->out.duty_b = m->out.duty_c = 0;
-  motor_arm(m);
-  irq = __get_PRIMASK(); __disable_irq();
-  if (m->fsm != STATE_ELECTRICAL_ALIGNMENT || !cal_alignment_begin(m)) {
-    motor_disarm(m);
-    if (m->fsm == STATE_ELECTRICAL_ALIGNMENT)
-      foc_fsm_next_state(m, motor_fault_is_latched(m) ? STATE_FAULT : STATE_IDLE);
-    err = motor_fault_is_latched(m) ? ERR_FAULT_LATCHED : ERR_STATE;
-  }
-  __set_PRIMASK(irq);
-  return err;
-}
-
-error_t foc_fsm_start_alignment(motor_handle_t *m, cal_elec_align_method_t method)
-{
-  return start_alignment(m, method, false);
-}
-error_t foc_fsm_start_verification(motor_handle_t *m)
-{
-  return start_alignment(m, CAL_ELEC_ALIGN_UD, true);
-}
-
-void foc_fsm_stop_identification(motor_handle_t *m)
-{
-  uint32_t irq;
-  if (m == NULL) return;
-  irq = __get_PRIMASK(); __disable_irq();
-  if (foc_ident_active(m) || (is_identification(m->fsm) && motor_is_armed(m)))
-    motor_disarm(m);
-  if (is_identification(m->fsm))
-    foc_fsm_next_state(m, motor_fault_is_latched(m) ? STATE_FAULT : STATE_IDLE);
+  uint32_t irq = __get_PRIMASK();
+  __disable_irq();
+  foc_ident_on_disarm(m);
+  cal_alignment_on_disarm(m);
   __set_PRIMASK(irq);
 }
 
@@ -322,44 +231,6 @@ error_t foc_fsm_request_running(motor_handle_t *m)
 bool foc_fsm_is_calibrating(fsm_state_t state)
 {
   return (state >= STATE_ENCODER_CALIBRATION) && (state <= STATE_ANTICOGGING);
-}
-
-void foc_fsm_request_calibration(motor_handle_t *m, fsm_state_t entry_state)
-{
-  if (m == NULL)
-  {
-    return;
-  }
-
-  /* Foreground only: prepare the algorithm and wake the driver before the
-   * ISR owns the calibration state. Merely assigning the state is not enough. */
-  if (entry_state == STATE_RSLS_CALIBRATION || entry_state == STATE_FLUX_CALIBRATION)
-  {
-    (void)foc_fsm_start_identification(m, entry_state == STATE_RSLS_CALIBRATION ? IDENT_RSLS : IDENT_FLUX, NULL);
-    return;
-  }
-
-  if (entry_state == STATE_ELECTRICAL_ALIGNMENT) {
-    (void)foc_fsm_start_alignment(m, CAL_ELEC_ALIGN_METHOD_DEFAULT);
-    return;
-  }
-
-  if (m->fsm != STATE_IDLE)
-  {
-    return;
-  }
-
-  if (motor_fault_is_latched(m) || !m->current_offset_cal_done)
-  {
-    return;
-  }
-
-  if (!foc_fsm_is_calibrating(entry_state))
-  {
-    return;
-  }
-
-  foc_fsm_next_state(m, entry_state);
 }
 
 /**

@@ -28,6 +28,11 @@ enum { P_IDLE, P_PREPARED, P_FIRST, P_FORWARD, P_REVERSE, P_BASE,
        P_POLARITY, P_RELOCK, P_HFI, P_HFI_REST, P_HFI_LOCK,
        P_VERIFY, P_DRAIN, P_DONE, P_COMMIT_LOCK };
 enum { A_WAIT, A_LOCK, A_MOVE, A_MOVE_SETTLE, A_HFI };
+
+/**
+ * @brief 电角度对齐任务结构体
+ * 
+ */
 static struct {
   motor_handle_t *owner;
   cal_alignment_result_t result;
@@ -36,6 +41,8 @@ static struct {
   float best_metric, best_angle;
   uint32_t wait_us, elapsed_us;
   uint16_t clock_us, index;
+  uint16_t over_run;
+  float peak_current;
   uint8_t phase, action, samples;
   int8_t saved_direction;
   bool saved_done, flipped, ready, verifying;
@@ -68,6 +75,30 @@ static float axis_angle(float a) {
 }
 bool cal_alignment_active(const motor_handle_t *m) { return m != NULL && job.owner == m; }
 
+/* No protection/control decisions here. Observe coherent ISR samples before
+ * output, retain the largest phase-current sample and evidence of persistence.
+ * The foreground trip may see a different sample; do not call this a trip trace. */
+static void record_current(const motor_handle_t *m) {
+  cal_alignment_diagnostic_t *d = &job.result.diagnostic;
+  const motor_phase_current_t *s = &m->state.phase_current;
+  float peak = FMAX(fabsf(s->ampere[0]), FMAX(fabsf(s->ampere[1]), fabsf(s->ampere[2])));
+  if (job.verifying) return;
+  ++d->samples;
+  if (!d->valid || peak > job.peak_current) {
+    job.peak_current = peak; d->valid = 1u;
+    d->peak_us = job.elapsed_us; d->peak_phase = job.phase;
+    d->threshold = m->config.limits.sw_ocp;
+    for (unsigned k = 0; k < 3; ++k) {
+      d->current[k] = s->ampere[k]; d->raw[k] = s->adc_raw[k]; d->offset[k] = s->adc_offset[k];
+    }
+  }
+  if (m->config.limits.sw_ocp > 0.0f && peak > m->config.limits.sw_ocp) {
+    if (d->over_count != UINT16_MAX) ++d->over_count;
+    if (job.over_run != UINT16_MAX) ++job.over_run;
+    if (job.over_run > d->max_run) d->max_run = job.over_run;
+  } else job.over_run = 0;
+}
+
 /* Prepare a terminal snapshot. It becomes readable only after the common
  * disarm notification releases ownership, with hardware already off. */
 static void finish(error_t error) {
@@ -93,6 +124,7 @@ static void finish(error_t error) {
     job.result.flags = 1u | 4u | 8u | (job.flipped ? 2u : 0u);
   }
   job.result.error = error;
+  job.result.diagnostic.end_phase = job.phase;
   job.result.direction = m->config.param.direction;
   job.result.offset_rad = m->config.param.theta_elec_offset_rad;
   job.result.theta_rad = angle_normalize(raw - m->config.param.theta_elec_offset_rad);
@@ -107,6 +139,7 @@ void cal_alignment_on_disarm(motor_handle_t *m) {
   if (cal_alignment_active(m)) {
     if (job.phase != P_DONE)
       finish(motor_fault_is_latched(m) ? ERR_FAULT_LATCHED : ERR_CANCELLED);
+    job.result.diagnostic.fault = (uint32_t)m->fault.latched;
     job.owner = NULL;
   }
   __set_PRIMASK(irq);
@@ -119,6 +152,17 @@ bool cal_alignment_result(cal_alignment_result_t *result) {
   if (done) *result = job.result;
   __set_PRIMASK(irq); return done;
 }
+
+/**
+ * @brief 电角度对齐准备
+ * 
+ * 1. 检查是否存在故障
+ * 2. 检查是否已准备好: 是否空闲状态, 是否已完成电流零偏校准
+ * 
+ * @param m 电机句柄
+ * @param method 对齐方法
+ * @return 错误码
+ */
 error_t cal_alignment_prepare(motor_handle_t *m, cal_elec_align_method_t method) {
   motor_runtime_t *rt = motor_runtime(m);
   if (m == NULL || rt == NULL) return ERR_NULL;
@@ -137,6 +181,13 @@ error_t cal_alignment_prepare(motor_handle_t *m, cal_elec_align_method_t method)
   job.phase = P_PREPARED; job.owner = m;
   return ERR_NONE;
 }
+
+/**
+ * @brief 电角度对齐验证准备
+ * 
+ * @param m 电机句柄
+ * @return 错误码
+ */
 error_t cal_verification_prepare(motor_handle_t *m) {
   error_t err;
   if (!m) return ERR_NULL;
@@ -148,15 +199,25 @@ error_t cal_verification_prepare(motor_handle_t *m) {
   verify.target = ALIGN_ELECTRICAL_ANGLE_RAD;
   return ERR_NONE;
 }
+
+/**
+ * @brief 电角度对齐开始
+ * 
+ * @param m 电机句柄
+ * @return 是否成功
+ */
 bool cal_alignment_begin(motor_handle_t *m) {
   motor_runtime_t *rt;
+
   if (!cal_alignment_active(m) || job.phase != P_PREPARED ||
       !motor_is_armed(m) || motor_fault_is_latched(m)) return false;
+  
   if (job.verifying) {
     job.phase = P_VERIFY;
     job.clock_us = (uint16_t)board_time_us(); job.ready = true;
     return true;
   }
+
   rt = motor_runtime(m);
   rt->align_theta_before_rad = m->state.theta_elec_rad;
   rt->align_ok = rt->align_engaged = rt->align_direction_flipped = false;
@@ -168,21 +229,46 @@ bool cal_alignment_begin(motor_handle_t *m) {
   job.clock_us = (uint16_t)board_time_us(); job.ready = true;
   return true;
 }
+
+/**
+ * @brief 锁定到指定相位
+ * 
+ * @param phase 相位
+ * @param angle 角度
+ * @param hold_ms 保持时间
+ */
 static void lock_at(uint8_t phase, float angle, uint32_t hold_ms) {
   job.phase = phase; job.action = A_LOCK; job.angle = angle_normalize(angle);
   job.wait_us = hold_ms * 1000u; job.samples = 0u;
   job.sum = job.lo = job.hi = 0.0f;
 }
+
+/**
+ * @brief 移动到指定相位
+ * 
+ * @param phase 相位
+ * @param start 起始角度
+ */
 static void move(uint8_t phase, float start) {
   job.phase = phase; job.action = A_MOVE; job.angle = start;
   job.index = 0; job.travel = 0;
   job.previous = job.owner->state.shaft.angle_rad;
   job.wait_us = cfg.sample_interval_ms * 1000u;
 }
+
+/**
+ * @brief 探针
+ * 
+ */
 static void probe(void) {
   job.phase = P_POLARITY; job.action = A_WAIT;
   job.wait_us = cfg.polarity_test_ms * 1000u;
 }
+
+/**
+ * @brief 提交
+ * 
+ */
 static void commit(void) {
   motor_handle_t *m = job.owner;
   motor_runtime_t *rt = motor_runtime(m);
@@ -192,13 +278,23 @@ static void commit(void) {
   rt->align_engaged = true;
   job.phase = P_VERIFY; job.action = A_WAIT; job.wait_us = 0;
 }
+
+/**
+ * @brief 失败
+ * 
+ * @param error 错误码
+ */
 static void fail(error_t error) {
   motor_handle_t *m = job.owner;
   /* Preserve the specific algorithm result before the common disarm hook. */
   finish(error);
   motor_fault_raise(m, FAULT_ALIGN_FAILED);
 }
-/* Called when one bounded primitive finishes. No waits and no recursive step. */
+
+/**
+ * @brief 前进
+ * 
+ */
 static void advance(void) {
   motor_handle_t *m = job.owner;
   motor_runtime_t *rt = motor_runtime(m);
@@ -263,6 +359,13 @@ static void advance(void) {
     default: fail(ERR_STATE); break;
   }
 }
+
+/**
+ * @brief HFI步进
+ * 
+ * @param m 电机句柄
+ * @return 是否成功
+ */
 static bool hfi_step(motor_handle_t *m) {
   unsigned t = job.hfi.tick, period = job.hfi.period;
   float sn, cs, magnitude, current, limit = m->config.limits.sw_ocp;
@@ -305,14 +408,22 @@ static bool hfi_step(motor_handle_t *m) {
   job.hfi.tick = (uint16_t)(t + 1u);
   return job.phase != P_DONE && cal_alignment_active(m);
 }
+
+/**
+ * @brief 电角度对齐步进
+ * 
+ * @param m 电机句柄
+ * @return 是否成功
+ */
 bool cal_alignment_step(motor_handle_t *m) {
   uint16_t now, dt;
   float ud, uq, angle, raw, delta;
   if (!cal_alignment_active(m) || job.phase == P_DONE) return false;
-  if (!job.ready) return true;
+  if (!job.ready) { record_current(m); return true; }
   if (motor_fault_is_latched(m) || !motor_is_armed(m)) return false;
   now = (uint16_t)board_time_us(); dt = (uint16_t)(now-job.clock_us); job.clock_us = now;
   job.elapsed_us += dt;
+  record_current(m);
   if (job.elapsed_us > 30000000u) { fail(ERR_TIMEOUT); return false; }
   if (job.verifying) return verification_step(m, dt);
   if (job.phase == P_PREPARED) {
@@ -423,13 +534,21 @@ static bool verification_step(motor_handle_t *m, uint16_t dt)
     verify.target = verify.from + (verify.leg < 4u ? 0.5f*_PI : -0.5f*_PI)*(verify.tick+1u)/90.0f;
   return true;
 }
-bool cal_verification_sample(cal_verify_sample_t *sample)
+
+/**
+ * @brief 电角度对齐验证样本
+ * 
+ * @param sample 样本
+ * @param consume 是否消费
+ * @return 是否成功
+ */
+bool cal_verification_sample(cal_verify_sample_t *sample, bool consume)
 {
   uint32_t irq; bool available;
-  if (!sample) return false;
+  if (!sample && !consume) return false;
   irq = __get_PRIMASK(); __disable_irq();
   available = job.verifying && verify.pending;
-  if (available) { *sample = verify.sample; verify.pending = false; }
+  if (available) { if (sample) *sample = verify.sample; if (consume) verify.pending = false; }
   __set_PRIMASK(irq); return available;
 }
 bool cal_verification_result(cal_verify_result_t *result)

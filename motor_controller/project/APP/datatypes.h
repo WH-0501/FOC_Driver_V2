@@ -46,13 +46,12 @@ typedef enum
   STATE_IDLE = 0,                     ///< 空闲
   STATE_STARTUP = 1,                  ///< 启动（电流零漂见 motor_handle：pending/calibrating/done）
   STATE_ENCODER_CALIBRATION = 2,      ///< 编码器校准
-  STATE_RSLS_CALIBRATION = 3,         ///< RS/LS 等参数辨识
-  STATE_FLUX_CALIBRATION = 4,         ///< 磁链相关校准
-  STATE_ELECTRICAL_ALIGNMENT = 5,     ///< 电角度对齐
-  STATE_ANTICOGGING = 6,             ///< 齿槽转矩补偿标定
-  STATE_RUNNING = 7,                  ///< 闭环运行
-  STATE_FAULT = 8,                    ///< 故障
-  STATE_MAX = 9,
+  STATE_IDENTIFICATION = 3,          ///< 电机参数辨识（阶段由辨识算法管理）
+  STATE_ELECTRICAL_ALIGNMENT = 4,     ///< 电角度对齐
+  STATE_ANTICOGGING = 5,             ///< 齿槽转矩补偿标定
+  STATE_RUNNING = 6,                 ///< 闭环运行
+  STATE_FAULT = 7,                   ///< 故障
+  STATE_MAX = 8,
 } fsm_state_t;
 
 /**

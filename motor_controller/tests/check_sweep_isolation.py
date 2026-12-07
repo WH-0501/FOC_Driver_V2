@@ -73,7 +73,7 @@ for build, variant in ((a.default_build, normal), (a.enabled_build, diagnostic))
         if name.startswith('i.cal_alignment_') or name in ('i.advance', 'i.finish', 'i.fail', 'i.commit'):
             assert not any(symbol in ('delay_ms', 'motor_arm', 'motor_disarm', 'motor_shutdown', 'foc_sense_update') or
                            symbol.startswith(('foc_fsm_', 'mc_', 'can_')) for _, _, symbol in relocs), name
-for obj in ('ident_engine.o', 'foc_identification.o', 'ident_protocol.o', 'foc_fsm.o', 'foc_calibration.o'):
+for obj in ('ident_engine.o', 'foc_identification.o', 'foc_fsm.o', 'foc_calibration.o'):
     # ARMCC .comment records the command line, including the deliberately
     # different -D value. Compare code/data/relocations, not that build metadata.
     before = elf_sections(a.default_build / obj)

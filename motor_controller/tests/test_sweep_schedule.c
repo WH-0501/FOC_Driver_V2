@@ -6,6 +6,7 @@
 #include <assert.h>
 #include <stdio.h>
 #define COMM_FRAME_MAX_LEN 64
+#define REPLY_QUEUE_DEPTH 16u
 typedef struct {uint32_t id;uint8_t len;bool bulk;const uint8_t *data;} comm_frame_t;
 typedef struct {bool (*tx_ready)(void *,bool);} comm_transport_ops_t;
 static const comm_transport_ops_t *s_transport;
