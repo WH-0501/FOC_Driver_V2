@@ -12,14 +12,13 @@
 #include <float.h>
 #include <math.h>
 #include <string.h>
+
 static ident_engine_t engine;
-static motor_handle_t * volatile owner;
 static motor_param_t original;
 static uint32_t previous_ticks;
 static bool have_previous;
 static volatile bool ready;
 static error_t completion_error;
-static bool finite_f(float x) { return x >= -FLT_MAX && x <= FLT_MAX; }
 
 void foc_ident_defaults(motor_handle_t *m, ident_config_t *c) {
   static const ident_config_t defaults = {0.3f, 3.0f, 0.2f, 400.0f, 20.0f, 1.0f, 30.0f};
@@ -28,13 +27,18 @@ void foc_ident_defaults(motor_handle_t *m, ident_config_t *c) {
   *c = defaults;
 }
 
-bool foc_ident_active(const motor_handle_t *m) { return m && owner == m; }
+bool foc_ident_active(const motor_handle_t *m) {
+  motor_runtime_t *rt = motor_runtime((motor_handle_t *)m);
+  return rt && rt->cal_job == MOTOR_CAL_IDENT;
+}
+
 /* Report an algorithm failure; the FSM shuts down in this same ISR tick.
- * Only the hardware disarm notification releases ownership/context. */
+ * Only the hardware disarm notification clears cal_job. */
 static bool fail(ident_error_t why) {
   ident_engine_abort(&engine, why);
   return false;
 }
+
 void foc_ident_on_disarm(motor_handle_t *m) {
   uint32_t irq;
   if (!foc_ident_active(m)) return;
@@ -44,16 +48,17 @@ void foc_ident_on_disarm(motor_handle_t *m) {
       engine.stage != IDENT_FAILED ? ERR_NONE :
       engine.error == IDENT_EXTERNAL && m->fault.latched ? ERR_FAULT_LATCHED :
       engine.error == IDENT_TIMEOUT ? ERR_TIMEOUT : ERR_FAIL;
-  ready = false; owner = NULL;
+  ready = false; motor_runtime(m)->cal_job = MOTOR_CAL_OFF;
   m->state.v_d = m->state.v_q = 0;
   __set_PRIMASK(irq);
 }
+
 static error_t admission(motor_handle_t *m, const ident_config_t *c, bool use_existing_alignment) {
   motor_runtime_t *rt = motor_runtime(m);
   float bus = m->state.vbus_filtered;
   if (!rt || m != motor_get_handler()) return ERR_PARAM;
   if (m->fault.latched || m->fault.status || m->fsm == STATE_FAULT) return ERR_FAULT_LATCHED;
-  if (owner || m->fsm != STATE_IDLE || motor_is_armed(m)) return ERR_STATE;
+  if (rt->cal_job != MOTOR_CAL_OFF || m->fsm != STATE_IDLE || motor_is_armed(m)) return ERR_STATE;
   if (!m->current_offset_cal_done) return ERR_OFFSET_CAL;
   const motor_param_t *p = &m->config.param;
   if ((p->electrical_align_valid != 1u && !use_existing_alignment) ||
@@ -70,6 +75,7 @@ static error_t admission(motor_handle_t *m, const ident_config_t *c, bool use_ex
       !(c->speed_trip_rad_s < MAX_VELOCITY_RAD_S)) return ERR_PARAM;
   return ERR_NONE;
 }
+
 error_t foc_ident_prepare(motor_handle_t *m, ident_mode_t mode, const ident_config_t *cfg,
                          bool use_existing_alignment) {
   ident_config_t c;
@@ -87,9 +93,10 @@ error_t foc_ident_prepare(motor_handle_t *m, ident_mode_t mode, const ident_conf
   original = m->config.param;
   have_previous = false; ready = false;
   completion_error = ERR_NONE;
-  __DMB(); owner = m;
+  __DMB(); motor_runtime(m)->cal_job = MOTOR_CAL_IDENT;
   return ERR_NONE;
 }
+
 /* MC publishes the prepared state before waking the driver. ISR ticks during
  * wake-up must neither measure nor write PWM. Called under the request lock. */
 bool foc_ident_begin(motor_handle_t *m) {
@@ -101,6 +108,7 @@ bool foc_ident_begin(motor_handle_t *m) {
   ready = true;
   return true;
 }
+
 void foc_ident_status(foc_ident_status_t *s) {
   uint32_t irq;
   if (!s) return;
@@ -111,12 +119,13 @@ void foc_ident_status(foc_ident_status_t *s) {
   s->elapsed_ms = (uint32_t)((float)engine.total*engine.dt*1000.0f);
   __set_PRIMASK(irq);
 }
+
 error_t foc_ident_apply(motor_handle_t *m) {
   uint32_t irq;
   error_t ret = ERR_STATE;
   if (!m || m != motor_get_handler()) return ERR_NULL;
   irq = __get_PRIMASK(); __disable_irq();
-  if (!owner && engine.stage == IDENT_DONE && engine.result.valid &&
+  if (!foc_ident_active(m) && engine.stage == IDENT_DONE && engine.result.valid &&
       m->fsm == STATE_IDLE && !motor_is_armed(m) && !m->fault.latched &&
       memcmp(&original, &m->config.param, sizeof(original)) == 0) {
     if (engine.result.valid & 1u) {
@@ -141,8 +150,9 @@ bool foc_ident_run_isr(motor_handle_t *m) {
   ident_output_t out;
   float bus, sn, cs, alpha, beta, a, b, c;
   uint32_t now;
-  if (!foc_ident_active(m)) return false;
-  if (m->fault.latched) return fail(IDENT_EXTERNAL);
+
+  if (!foc_ident_active(m)) return false; // 已处于辨识状态
+  if (m->fault.latched) return fail(IDENT_EXTERNAL); 
   if (!ready) return true;
   if (!motor_is_armed(m)) return fail(IDENT_EXTERNAL);
 
@@ -154,8 +164,9 @@ bool foc_ident_run_isr(motor_handle_t *m) {
    *   电阻用直流窗口平均，电感用整周期解调，磁链对 dt 做积分，节拍不稳这三种算法都会偏。
    *   have_previous 在 prepare 里清掉，所以刚 begin 的第一拍只打时间戳，不判断间隔。
    */
-  if (have_previous && (dwt_ticks_to_us(now-previous_ticks) < (uint32_t)(0.5f*FOC_CURRENT_PERIOD_S*1e6f) ||
-      dwt_ticks_to_us(now-previous_ticks) > (uint32_t)(1.5f*FOC_CURRENT_PERIOD_S*1e6f))) {
+  if (have_previous && (
+      dwt_ticks_to_us(now-previous_ticks) < (uint32_t)(0.5f * FOC_CURRENT_PERIOD_S * 1e6f) ||
+      dwt_ticks_to_us(now-previous_ticks) > (uint32_t)(1.5f * FOC_CURRENT_PERIOD_S * 1e6f))) {
     return fail(IDENT_TIMING);
   }
   previous_ticks = now; have_previous = true;
@@ -216,7 +227,8 @@ bool foc_ident_run_isr(motor_handle_t *m) {
   alpha = (2 * a - b - c) * bus / (3.0f * (float)AT32_FOC_TIMER_ARR);
   beta = (b - c) * bus * (ONE_DIV_SQRT_3 / (float)AT32_FOC_TIMER_ARR);
   foc_sincos_shared(m->state.theta_elec_rad, &sn, &cs);
-  s.vd = alpha * cs + beta * sn; s.vq = -alpha * sn + beta * cs;
+  s.vd = alpha * cs + beta * sn; 
+  s.vq = -alpha * sn + beta * cs;
 
   out = ident_engine_step(&engine, &s);
   if (!ident_engine_active(&engine)) return false;

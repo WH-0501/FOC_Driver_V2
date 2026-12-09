@@ -14,26 +14,34 @@ static ident_engine_t start(ident_stage_t stage, float hz) {
   return e;
 }
 static void inductance(void) {
-  const float frequencies[]={20,173,1000};
-  for(unsigned axis=0;axis<2;axis++)for(unsigned f=0;f<3;f++)for(unsigned delayed=0;delayed<2;delayed++) {
+  /* At 20 kHz, 950 Hz rounds to 21 samples/period. Its shortest
+   * whole-cycle window >=80 ms is 77*21 samples, not exactly 1600. */
+  const struct { float frequency; unsigned period, window; } cases[] = {
+    {20,1000,32000}, {173,116,3712}, {400,50,1600}, {950,21,1617}, {1000,20,1600}
+  };
+  for(unsigned axis=0;axis<2;axis++)for(unsigned f=0;f<sizeof(cases)/sizeof(cases[0]);f++)for(unsigned delayed=0;delayed<2;delayed++) {
     ident_stage_t phase=axis?IDENT_LQ:IDENT_LD;
-    ident_engine_t e=start(phase,frequencies[f]);
+    ident_engine_t e=start(phase,cases[f].frequency);
+    const unsigned window = cases[f].window;
+    assert(e.period == cases[f].period && e.l_window_ticks == window);
     float r=e.result.rs, l=f==0?.005f:.002f, omega=TAU/(e.period*e.dt);
     ident_output_t u={0};unsigned samples=0;
-    for(unsigned k=0;k<96*e.period;k++) {
+    for(unsigned k=0;k<3u*window;k++) {
       float angle=TAU*((float)k-(delayed?.65f:0))/(float)e.period;
       float current=.03f*sinf(angle-atan2f(omega*l,r))+.02f*sinf(5*angle)+.04f;
       float voltage=.03f*hypotf(r,omega*l)*sinf(angle);
       ident_sample_t s={0};s.phase_peak=fabsf(current);
       if(axis){s.iq=current;s.vq=voltage;}else{s.id=current;s.vd=voltage;}
       u=ident_engine_step(&e,&s);samples++;
-      if(k+1==64*e.period) {
+      if(k+1==window) assert(e.stage==phase && e.n==0 && e.tick==window);
+      if(k==window) assert(e.stage==phase && e.n==1);
+      if(k+1==2u*window) {
         assert(e.stage==phase && e.n==0 && e.tick==k+1);
         assert(axis?u.vq!=0:u.vd!=0); /* no zero pulse between the two windows */
       }
       if(!ident_engine_active(&e)||e.stage!=phase)break;
     }
-    assert(samples==96*e.period && e.error==IDENT_OK);
+    assert(samples==3u*window && e.error==IDENT_OK);
     assert(fabsf((axis?e.result.lq:e.result.ld)-l)<.002f*l);
     assert(e.stage==(axis?IDENT_DONE:IDENT_LQ));
     assert(u.vd==0 && u.vq==0 && e.tick==0 && e.n==0);
@@ -53,6 +61,39 @@ static void inductance(void) {
     ident_error_t expected=fault<2?IDENT_L_SIGNAL:fault==2?IDENT_L_REACTIVE:IDENT_L_UNSTABLE;
     assert(e.stage==IDENT_FAILED && e.error==expected && e.diagnostic.failed_stage==IDENT_LD);
     assert(!e.result.valid && u.vd==0 && u.vq==0);
+  }
+}
+static void high_frequency_lq(void) {
+  const float rs = 3.76015f, lq = 0.00075f;
+  const unsigned window = 1600u; /* 80 cycles at 1000 Hz and 20 kHz sampling. */
+  for (unsigned drift = 0; drift < 2u; drift++) {
+    ident_engine_t e = start(IDENT_LQ, 1000.0f);
+    e.result.rs = rs;
+    e.amplitude = 0.2f;
+    const float omega = TAU*1000.0f;
+    unsigned tick = 0;
+    while (tick < 3u*window && e.stage == IDENT_LQ) {
+      const float time = tick*e.dt;
+      const float angle = TAU*(tick%20u)/20.0f;
+      const float reactive = omega*(drift && tick>=2u*window ? 1.5f*lq : lq);
+      /* A fixed-L motor with low-frequency amplitude ripple is not a change
+       * in inductance. Both 80 ms windows span one full ripple period. */
+      const float amplitude = drift ? 1.0f : 1.0f+0.06f*sinf(TAU*12.5f*(time-0.064f));
+      ident_sample_t sample = {0};
+      sample.vq = e.amplitude*sinf(angle);
+      sample.iq = amplitude*e.amplitude/hypotf(rs,reactive)*sinf(angle-atan2f(reactive,rs));
+      sample.phase_peak = fabsf(sample.iq);
+      (void)ident_engine_step(&e,&sample);
+      tick++;
+    }
+    assert(tick==3u*window);
+    if (drift) {
+      assert(e.stage==IDENT_FAILED && e.error==IDENT_L_UNSTABLE && !e.result.valid);
+      assert(e.diagnostic.failed_stage==IDENT_LQ);
+    } else {
+      assert(e.stage==IDENT_DONE && e.error==IDENT_OK && e.result.valid==1);
+      assert(fabsf(e.result.lq-lq) < .002f*lq);
+    }
   }
 }
 static void ld_window_sensitivity(void) {
@@ -188,7 +229,7 @@ static void abort_all_stages(void) {
 }
 int main(void) {
   abort_all_stages();
-  inductance();ld_window_sensitivity();ld_transition();flux();
+  inductance();high_frequency_lq();ld_window_sensitivity();ld_transition();flux();
   puts("PASS Ld/Lq transition, encoder speed spike and sustained motion, integer windows and rejection; flux continuity, saturation, integral endpoint and instantaneous trips");
   return 0;
 }

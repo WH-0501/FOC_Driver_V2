@@ -74,6 +74,7 @@ typedef enum
   CTRL_MODE_POSITION_OPEN_LOOP, ///< 位置环开环：给定 ref.position_rad
   CTRL_MODE_VOLTAGE,  ///< 电压直接控制模式：给定 ref.v_d / ref.v_q
   CTRL_MODE_RESERVED, ///< 保留
+  CTRL_MODE_MAX,
 } control_mode_t;
 
 typedef struct

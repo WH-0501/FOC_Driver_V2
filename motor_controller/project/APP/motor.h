@@ -8,7 +8,18 @@
 #include "gate/gate_driver.h"
 
 /* Foreground wake-up transaction; only READY permits RUNNING ISR output. */
-enum { MOTOR_RUN_OFF, MOTOR_RUN_WAKING, MOTOR_RUN_READY };
+enum { 
+  MOTOR_RUN_OFF,      ///< disarm/shutdown，停机，没有成功请求就进入 STATE_RUNNING 时都是该值
+  MOTOR_RUN_WAKING,   ///< 运行状态 waking（请求运行，但未进入运行状态）,此时不输出 PWM
+  MOTOR_RUN_READY     ///< 运行状态 ready（已请求运行，且进入运行状态）
+};
+
+/* Identification and alignment share one latch. Sweep keeps its own owner. */
+enum { 
+  MOTOR_CAL_OFF,      ///< 标定状态 off（未请求标定）
+  MOTOR_CAL_IDENT,    ///< 标定状态 identification（辨识）
+  MOTOR_CAL_ALIGN     ///< 标定状态 alignment（对齐）
+};
 
 typedef struct
 {
@@ -38,6 +49,9 @@ typedef struct
   bool align_ok;                ///< 对齐+极性校验是否通过
   bool align_engaged;           ///< 转子是否吸合到位
   volatile uint8_t run_enable;   /* Cancelled by every hardware disarm/shutdown. */
+  /* Calibration job held until the disarm notification. m->fsm is only the
+   * requested state and can change before the ISR releases this job. */
+  volatile uint8_t cal_job;
 
   /* Normal running CST diagnostic: current_sense = ADC; encoder_update = shaft SPI;
    * pos_loop = positions/publication excluding SPI; vel_loop = speed service;

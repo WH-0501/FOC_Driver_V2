@@ -12,7 +12,6 @@
 #include "motor.h"
 #include "../config/motor_config.h"
 #include "dwt_profile_delay.h"
-#include "control_mode.h"
 #include "math_compat.h"
 #include <string.h>
 #include <float.h>
@@ -323,8 +322,9 @@ static void foc_control_run(motor_handle_t *m, motor_runtime_t *rt, bool outer_t
 
 }
 
-/* RUNNING backend, called only by the FSM after admission. Keep sweep
- * selection here so the generic state machine has no sweep dependency. */
+/* RUNNING backend. The FSM has already committed wake-up and arming.
+ * Unsupported modes are rejected by foc_control_run. Sweep selection stays
+ * here so the generic state machine has no sweep dependency. */
 void foc_run_running(motor_handle_t *m, bool outer_tick, uint32_t loop_start_ticks)
 {
   motor_runtime_t *rt = motor_runtime(m);
@@ -421,7 +421,7 @@ void foc_control_loop(motor_handle_t *m)
   bool profile_cst = FOC_PROFILE_CST_OUTER == 1 && running_cst;
 
   /* Reject before sensor I/O/FSM can arm hardware or retain an old vector. */
-  if (m->fsm == STATE_RUNNING && !control_mode_needs_pwm(m->ctrl_mode))
+  if (m->fsm == STATE_RUNNING && (m->ctrl_mode >= CTRL_MODE_MAX))
   {
     foc_reject_control_mode(m);
     return;

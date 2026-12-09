@@ -6,15 +6,39 @@
 /* All currents are phase-peak dq quantities; speed is SHAFT rad/s. */
 typedef enum { IDENT_RSLS = 1, IDENT_FLUX = 2, IDENT_ALL = 3 } ident_mode_t;
 typedef enum {
-  IDENT_IDLE, IDENT_RS_LOW, IDENT_RS_HIGH, IDENT_LD, IDENT_LQ,
-  IDENT_SPIN, IDENT_FLUX_SAMPLE, IDENT_DONE, IDENT_FAILED, IDENT_CANCELLED
+  IDENT_IDLE, 
+  IDENT_RS_LOW,       ///< 电阻低阶段
+  IDENT_RS_HIGH,      ///< 电阻高阶段
+  IDENT_LD,           ///< 电感阶段
+  IDENT_LQ,           ///< 电感阶段
+  IDENT_SPIN,         ///< 转速阶段
+  IDENT_FLUX_SAMPLE,  ///< 磁链采样阶段
+  IDENT_DONE,         ///< 完成
+  IDENT_FAILED,       ///< 失败
+  IDENT_CANCELLED,    ///< 取消
 } ident_stage_t;
+
 typedef enum {
-  IDENT_OK, IDENT_BAD_CONFIG, IDENT_CURRENT, IDENT_MOTION, IDENT_TIMEOUT,
-  IDENT_SIGNAL, IDENT_NONFINITE, IDENT_VOLTAGE, IDENT_EXTERNAL, IDENT_TIMING,
-  IDENT_RS_CURRENT, IDENT_RS_UNSTABLE, IDENT_L_SIGNAL, IDENT_L_REACTIVE,
-  IDENT_L_UNSTABLE, IDENT_FLUX_UNSTABLE, IDENT_FLUX_RESULT, IDENT_FLUX_VOLTAGE
+  IDENT_OK, 
+  IDENT_BAD_CONFIG,   ///< 配置错误
+  IDENT_CURRENT,      ///< 电流超限
+  IDENT_MOTION,       ///< 运动超限
+  IDENT_TIMEOUT,      ///< 超时
+  IDENT_SIGNAL,       ///< 信号错误
+  IDENT_NONFINITE,    ///< 非有限
+  IDENT_VOLTAGE,      ///< 电压超限
+  IDENT_EXTERNAL,     ///< 外部错误
+  IDENT_TIMING,       ///< 定时错误
+  IDENT_RS_CURRENT,   ///< RS电流超限
+  IDENT_RS_UNSTABLE,  ///< RS不稳定
+  IDENT_L_SIGNAL,     ///< L信号错误
+  IDENT_L_REACTIVE,   ///< L电感不平衡
+  IDENT_L_UNSTABLE,   ///< L不稳定
+  IDENT_FLUX_UNSTABLE, ///< 磁链不稳定
+  IDENT_FLUX_RESULT,  ///< 磁链结果错误
+  IDENT_FLUX_VOLTAGE, ///< 磁链电压超限
 } ident_error_t;
+
 typedef struct {
   float current_a;        /* high Rs current; flux torque current ceiling */
   float voltage_v;        /* absolute vector voltage ceiling */
@@ -41,8 +65,13 @@ typedef struct {
   float vd;
   float vq;
 } ident_output_t;
+
 typedef enum {
-  IDENT_MOTION_NONE, IDENT_MOTION_SPEED_TRIP, IDENT_MOTION_STATIC_TRAVEL, IDENT_MOTION_STATIC_SPEED
+  IDENT_MOTION_NONE, 
+  IDENT_MOTION_SPEED_TRIP,    ///< 速度超过设定值
+  IDENT_MOTION_STATIC_TRAVEL, ///< 静止时间超过设定值
+  IDENT_MOTION_STATIC_SPEED,  ///< 静止速度超过设定值
+  IDENT_MOTION_VOLTAGE_TRIP,  ///< 电压超过设定值
 } ident_motion_kind_t;
 
 typedef struct {
@@ -62,13 +91,35 @@ typedef struct {
   ident_stage_t stage;
   ident_error_t error;
   ident_mode_t mode;
-  uint32_t tick, total, period, n, dc_period, dc_tick;
-  uint16_t static_speed_samples, static_speed_trip_samples;
-  float dt, pole_pairs, origin, vd_int, vq_int;
-  float sum_i, sum_v, sum_i2, l_first, sum_s, sum_c, sum_vs, sum_vc;
-  float low_i, low_v, amplitude, first_iq, flux_num, flux_den;
-  float min_speed, max_speed;
+  uint32_t tick;
+  uint32_t total;
+  uint32_t period;
+  uint32_t l_window_ticks; ///< 建立窗及每个电感测量窗的采样点数
+  uint32_t n;         ///< 已完结的采样块
+  uint32_t dc_period; ///< 10ms 里有多少个电流环样本
+  uint32_t dc_tick;   ///< 当前这个 10ms 周期已采样的样本数
+  uint16_t static_speed_samples;
+  uint16_t static_speed_trip_samples;
+  float dt;
+  float pole_pairs;
+  float origin;       ///< 起始位置
+  float vd_int;       ///< Vd电压积分
+  float vq_int;       ///< Vq电压积分
+  float sum_i;        ///< 电流和
+  float sum_v;        ///< 电压和
+  float sum_i2;       ///< 电流平方和
+  float l_first;      ///< 电感第一次
+  float sum_s;        ///< 电流和
+  float sum_c;        ///< 电容和
+  float sum_vs;       ///< 电压和
+  float sum_vc;       ///< 电容和
+  float low_i;        ///< 低电流
+  float low_v;        ///< 低电压
+  float amplitude;    ///< 幅值
+  float first_iq, flux_num, flux_den; ///< 磁链积分的初始电流、分子和分母
+  float min_speed, max_speed;         ///< 磁链积分窗中的轴速均值范围
 } ident_engine_t;
+
 bool ident_engine_start(ident_engine_t *e, const ident_config_t *cfg, ident_mode_t mode,
                         float dt, unsigned pole_pairs, const ident_result_t *seed,
                         float position);

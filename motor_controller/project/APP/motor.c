@@ -1,7 +1,6 @@
 #include "motor.h"
 #include "foc_fsm.h"
 #include "sweep/foc_sweep.h"
-#include "control_mode.h"
 #include "encoder.h"
 #include "foc_fault.h"
 #include "motor_driver.h"

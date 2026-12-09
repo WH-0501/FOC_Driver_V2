@@ -1,4 +1,5 @@
-/* Alignment and read-only verification share the FSM hardware owner. */
+/* Alignment and verification share motor_runtime_t.cal_job. The requested
+ * FSM state is separate: it can change before the disarm notification. */
 #if defined(__CC_ARM)
 #pragma Ospace
 #endif
@@ -34,7 +35,6 @@ enum { A_WAIT, A_LOCK, A_MOVE, A_MOVE_SETTLE, A_HFI };
  * 
  */
 static struct {
-  motor_handle_t *owner;
   cal_alignment_result_t result;
   float saved_offset, angle, ud, uq, raw, offset;
   float first, sum, lo, hi, previous, travel, forward, base, probe;
@@ -73,7 +73,10 @@ static bool uq_axis(void) {
 static float axis_angle(float a) {
   return angle_normalize(a + (uq_axis() ? cfg.uq_d_axis_offset_rad : 0.0f));
 }
-bool cal_alignment_active(const motor_handle_t *m) { return m != NULL && job.owner == m; }
+bool cal_alignment_active(const motor_handle_t *m) {
+  motor_runtime_t *rt = motor_runtime((motor_handle_t *)m);
+  return rt && rt->cal_job == MOTOR_CAL_ALIGN;
+}
 
 /* No protection/control decisions here. Observe coherent ISR samples before
  * output, retain the largest phase-current sample and evidence of persistence.
@@ -100,9 +103,8 @@ static void record_current(const motor_handle_t *m) {
 }
 
 /* Prepare a terminal snapshot. It becomes readable only after the common
- * disarm notification releases ownership, with hardware already off. */
-static void finish(error_t error) {
-  motor_handle_t *m = job.owner;
+ * disarm notification clears cal_job, with hardware already off. */
+static void finish(motor_handle_t *m, error_t error) {
   motor_runtime_t *rt;
   float raw;
   if (m == NULL) return;
@@ -139,9 +141,9 @@ void cal_alignment_on_disarm(motor_handle_t *m) {
   uint32_t irq = __get_PRIMASK(); __disable_irq();
   if (cal_alignment_active(m)) {
     if (job.phase != P_DONE)
-      finish(motor_fault_is_latched(m) ? ERR_FAULT_LATCHED : ERR_CANCELLED);
+      finish(m, motor_fault_is_latched(m) ? ERR_FAULT_LATCHED : ERR_CANCELLED);
     job.result.diagnostic.fault = (uint32_t)m->fault.latched;
-    job.owner = NULL;
+    motor_runtime(m)->cal_job = MOTOR_CAL_OFF;
   }
   __set_PRIMASK(irq);
 }
@@ -149,7 +151,7 @@ bool cal_alignment_result(cal_alignment_result_t *result) {
   uint32_t irq; bool done;
   if (result == NULL) return false;
   irq = __get_PRIMASK(); __disable_irq();
-  done = !job.verifying && job.phase == P_DONE && job.owner == NULL;
+  done = !job.verifying && job.phase == P_DONE && !cal_alignment_active(motor_get_handler());
   if (done) *result = job.result;
   __set_PRIMASK(irq); return done;
 }
@@ -168,7 +170,7 @@ error_t cal_alignment_prepare(motor_handle_t *m, cal_elec_align_method_t method)
   motor_runtime_t *rt = motor_runtime(m);
   if (m == NULL || rt == NULL) return ERR_NULL;
   if (motor_fault_is_latched(m) || m->fsm == STATE_FAULT) return ERR_FAULT_LATCHED;
-  if (m->fsm != STATE_IDLE || motor_is_armed(m) || job.owner) return ERR_STATE;
+  if (m->fsm != STATE_IDLE || motor_is_armed(m) || rt->cal_job != MOTOR_CAL_OFF) return ERR_STATE;
   if (!m->current_offset_cal_done) return ERR_OFFSET_CAL;
   if ((unsigned)method > CAL_ELEC_ALIGN_HFI || m->config.param.pole_pairs == 0u) return ERR_PARAM;
   memset(&job, 0, sizeof(job));
@@ -179,7 +181,7 @@ error_t cal_alignment_prepare(motor_handle_t *m, cal_elec_align_method_t method)
   job.angle = cfg.align_angle_rad;
   job.ud = uq_axis() ? 0.0f : cfg.voltage_d_v;
   job.uq = uq_axis() ? cfg.voltage_q_v : 0.0f;
-  job.phase = P_PREPARED; job.owner = m;
+  job.phase = P_PREPARED; rt->cal_job = MOTOR_CAL_ALIGN;
   return ERR_NONE;
 }
 
@@ -250,10 +252,10 @@ static void lock_at(uint8_t phase, float angle, uint32_t hold_ms) {
  * @param phase 相位
  * @param start 起始角度
  */
-static void move(uint8_t phase, float start) {
+static void move(motor_handle_t *m, uint8_t phase, float start) {
   job.phase = phase; job.action = A_MOVE; job.angle = start;
   job.index = 0; job.travel = 0;
-  job.previous = job.owner->state.shaft.angle_rad;
+  job.previous = m->state.shaft.angle_rad;
   job.wait_us = cfg.sample_interval_ms * 1000u;
 }
 
@@ -270,8 +272,7 @@ static void probe(void) {
  * @brief 提交
  * 
  */
-static void commit(void) {
-  motor_handle_t *m = job.owner;
+static void commit(motor_handle_t *m) {
   motor_runtime_t *rt = motor_runtime(m);
   m->config.param.theta_elec_offset_rad = job.offset;
   rt->align_raw_elec_rad = job.raw;
@@ -285,10 +286,9 @@ static void commit(void) {
  * 
  * @param error 错误码
  */
-static void fail(error_t error) {
-  motor_handle_t *m = job.owner;
+static void fail(motor_handle_t *m, error_t error) {
   /* Preserve the specific algorithm result before the common disarm hook. */
-  finish(error);
+  finish(m, error);
   motor_fault_raise(m, FAULT_ALIGN_FAILED);
 }
 
@@ -296,38 +296,37 @@ static void fail(error_t error) {
  * @brief 前进
  * 
  */
-static void advance(void) {
-  motor_handle_t *m = job.owner;
+static void advance(motor_handle_t *m) {
   motor_runtime_t *rt = motor_runtime(m);
   float expected, value;
   switch (job.phase) {
     case P_FIRST:
       if (job.result.method == CAL_ELEC_ALIGN_UQ) {
-        job.offset = job.raw; commit();
-      } else if (job.result.method == CAL_ELEC_ALIGN_UD) move(P_FORWARD, cfg.align_angle_rad);
+        job.offset = job.raw; commit(m);
+      } else if (job.result.method == CAL_ELEC_ALIGN_UD) move(m, P_FORWARD, cfg.align_angle_rad);
       else lock_at(P_SECOND, cfg.align_angle_rad + cfg.dual_point_delta_rad, cfg.hold_ms);
       break;
-    case P_FORWARD: job.forward = job.travel; move(P_REVERSE, cfg.align_angle_rad + _2PI); break;
+    case P_FORWARD: job.forward = job.travel; move(m, P_REVERSE, cfg.align_angle_rad + _2PI); break;
     case P_REVERSE:
       expected = _2PI / (float)m->config.param.pole_pairs;
       if (!(job.forward * job.travel < 0.0f) ||
           fabsf(fabsf(job.forward)-expected) > 0.15f*expected ||
-          fabsf(fabsf(job.travel)-expected) > 0.15f*expected) { fail(ERR_ALIGIN_FAILED); break; }
+          fabsf(fabsf(job.travel)-expected) > 0.15f*expected) { fail(m, ERR_ALIGIN_FAILED); break; }
       if (job.forward < 0.0f) {
         m->config.param.direction = -m->config.param.direction;
         job.flipped = rt->align_direction_flipped = true;
       }
       lock_at(P_BASE, cfg.align_angle_rad, cfg.hold_ms); break;
-    case P_BASE: job.base = job.raw; move(P_TO_PROBE, cfg.align_angle_rad); break;
+    case P_BASE: job.base = job.raw; move(m, P_TO_PROBE, cfg.align_angle_rad); break;
     case P_TO_PROBE: lock_at(P_PROBE, cfg.align_angle_rad + 0.5f*_PI, cfg.hold_ms); break;
     case P_PROBE:
       job.probe = job.raw;
-      if (fabsf(wrapped(job.probe-job.base-0.5f*_PI)) > cfg.rotor_engage_tol_rad) { fail(ERR_ALIGIN_FAILED); break; }
-      move(P_RETURN, cfg.align_angle_rad + 0.5f*_PI); break;
+      if (fabsf(wrapped(job.probe-job.base-0.5f*_PI)) > cfg.rotor_engage_tol_rad) { fail(m, ERR_ALIGIN_FAILED); break; }
+      move(m, P_RETURN, cfg.align_angle_rad + 0.5f*_PI); break;
     case P_RETURN: lock_at(P_FINAL, cfg.align_angle_rad, cfg.hold_ms); break;
     case P_FINAL:
-      if (fabsf(wrapped(job.raw-job.base)) > cfg.rotor_engage_tol_rad) { fail(ERR_ALIGIN_FAILED); break; }
-      job.offset = angle_normalize(job.raw-job.angle); commit(); break;
+      if (fabsf(wrapped(job.raw-job.base)) > cfg.rotor_engage_tol_rad) { fail(m, ERR_ALIGIN_FAILED); break; }
+      job.offset = angle_normalize(job.raw-job.angle); commit(m); break;
     case P_SECOND: job.base = job.raw; lock_at(P_DUAL_RETURN, cfg.align_angle_rad, cfg.hold_ms); break;
     case P_DUAL_RETURN:
       value = angle_normalize(job.base-axis_angle(cfg.align_angle_rad+cfg.dual_point_delta_rad));
@@ -338,7 +337,7 @@ static void advance(void) {
       value = uq_axis() ? m->state.i_d : m->state.i_q;
       job.result.probe_a = rt->align_polarity_test_iq = value;
       if (fabsf(value) >= cfg.polarity_iq_min_a && value * CURRENT_SENSE_PHASE_POLARITY < 0.0f) {
-        if (job.flipped) { fail(ERR_ALIGIN_FAILED); break; }
+        if (job.flipped) { fail(m, ERR_ALIGIN_FAILED); break; }
         m->config.param.direction = -m->config.param.direction;
         job.flipped = rt->align_direction_flipped = true;
         /* Recompute BOTH dual samples in the new encoder coordinate system. */
@@ -347,17 +346,17 @@ static void advance(void) {
         job.ud = cfg.voltage_d_v; lock_at(P_HFI_LOCK, job.angle, cfg.relock_ms);
       } else lock_at(P_COMMIT_LOCK, job.angle, cfg.relock_ms);
       break;
-    case P_COMMIT_LOCK: commit(); break;
+    case P_COMMIT_LOCK: commit(m); break;
     case P_RELOCK: probe(); break;
     case P_HFI_REST: job.raw = raw_angle(m); probe(); break;
-    case P_HFI_LOCK: job.offset = angle_normalize(job.raw-job.angle); commit(); break;
+    case P_HFI_LOCK: job.offset = angle_normalize(job.raw-job.angle); commit(m); break;
     case P_VERIFY:
       expected = job.result.method == CAL_ELEC_ALIGN_UQ ? 0.0f : axis_angle(job.angle);
-      if (fabsf(wrapped(m->state.theta_elec_rad-expected)) > 0.5f) { fail(ERR_ALIGIN_FAILED); break; }
+      if (fabsf(wrapped(m->state.theta_elec_rad-expected)) > 0.5f) { fail(m, ERR_ALIGIN_FAILED); break; }
       job.phase = P_DRAIN; job.wait_us = 50000u; break;
     case P_DRAIN:
-      finish(ERR_NONE); break;
-    default: fail(ERR_STATE); break;
+      finish(m, ERR_NONE); break;
+    default: fail(m, ERR_STATE); break;
   }
 }
 
@@ -374,7 +373,7 @@ static bool hfi_step(motor_handle_t *m) {
   current = m->state.i_alpha * job.hfi.axis_c + m->state.i_beta * job.hfi.axis_s;
   if (!(current >= -limit && current <= limit) || !(limit > 0.0f) ||
       !(m->state.i_alpha*m->state.i_alpha + m->state.i_beta*m->state.i_beta <= limit*limit)) {
-    fail(ERR_SENSOR); return false;
+    fail(m, ERR_SENSOR); return false;
   }
   if (t > 2u * period) {
     job.hfi.sum_s += current * job.hfi.sine;
@@ -389,7 +388,7 @@ static bool hfi_step(motor_handle_t *m) {
     if (++job.index >= cfg.hfi_scan_steps) {
       /* Reject noise / non-salient response; never bless an arbitrary axis. */
       if (!(job.best_metric > 0.005f) || job.best_metric-job.hfi.minimum < 0.05f*job.best_metric) {
-        fail(ERR_ALIGIN_FAILED); return false;
+        fail(m, ERR_ALIGIN_FAILED); return false;
       }
       /* HFI is pi-ambiguous. A DC lock and existing polarity/verification stages
        * establish the final encoder offset, including on inverse-salient motors. */
@@ -425,7 +424,7 @@ bool cal_alignment_step(motor_handle_t *m) {
   now = (uint16_t)board_time_us(); dt = (uint16_t)(now-job.clock_us); job.clock_us = now;
   job.elapsed_us += dt;
   record_current(m);
-  if (job.elapsed_us > 30000000u) { fail(ERR_TIMEOUT); return false; }
+  if (job.elapsed_us > 30000000u) { fail(m, ERR_TIMEOUT); return false; }
   if (job.verifying) return verification_step(m, dt);
   if (job.phase == P_PREPARED) {
     if (job.result.method == CAL_ELEC_ALIGN_HFI) {
@@ -433,13 +432,13 @@ bool cal_alignment_step(motor_handle_t *m) {
       job.hfi.minimum = FLT_MAX;
       job.hfi.period = (uint16_t)(1.0f/(cfg.hfi_freq_hz*FOC_CURRENT_PERIOD_S)+0.5f);
       if (job.hfi.period < 8u || !(m->state.vbus_filtered > 2.0f*cfg.hfi_voltage_v) ||
-          !(cfg.hfi_voltage_v <= m->config.limits.vd_limit)) { fail(ERR_PARAM); return false; }
+          !(cfg.hfi_voltage_v <= m->config.limits.vd_limit)) { fail(m, ERR_PARAM); return false; }
     } else lock_at(P_FIRST, cfg.align_angle_rad,
                    job.result.method == CAL_ELEC_ALIGN_UQ ? ALIGN_HOLD_MS_DEX : cfg.hold_ms);
   }
   if (job.action == A_HFI) {
     if (dt < 0.5f*FOC_CURRENT_PERIOD_S*1e6f || dt > 1.5f*FOC_CURRENT_PERIOD_S*1e6f) {
-      fail(ERR_TIMEOUT); return false;
+      fail(m, ERR_TIMEOUT); return false;
     }
     return hfi_step(m);
   }
@@ -454,7 +453,7 @@ bool cal_alignment_step(motor_handle_t *m) {
   if (job.action == A_MOVE || job.action == A_MOVE_SETTLE) {
     job.travel += wrapped(m->state.shaft.angle_rad-job.previous);
     job.previous = m->state.shaft.angle_rad;
-    if (job.action == A_MOVE_SETTLE) { advance(); return job.phase != P_DONE; }
+    if (job.action == A_MOVE_SETTLE) { advance(m); return job.phase != P_DONE; }
     if (++job.index <= 360u) {
       float distance = job.phase == P_FORWARD ? _2PI : job.phase == P_REVERSE ? -_2PI :
                        job.phase == P_TO_PROBE ? 0.5f*_PI : -0.5f*_PI;
@@ -472,10 +471,10 @@ bool cal_alignment_step(motor_handle_t *m) {
     if (++job.samples < cfg.sample_count) job.wait_us = cfg.sample_interval_ms*1000u;
     else {
       job.raw = angle_normalize(job.first+job.sum/(float)job.samples);
-      if (job.hi-job.lo > cfg.rotor_spread_max_rad) fail(ERR_ALIGIN_SPREAD_OUT);
-      else advance();
+      if (job.hi-job.lo > cfg.rotor_spread_max_rad) fail(m, ERR_ALIGIN_SPREAD_OUT);
+      else advance(m);
     }
-  } else advance();
+  } else advance(m);
   return job.phase != P_DONE;
 }
 
@@ -497,7 +496,7 @@ static bool verification_step(motor_handle_t *m, uint16_t dt)
   mech = m->state.shaft.angle_rad;
   if (!(mech >= 0.0f && mech < _2PI) ||
       !(m->state.theta_elec_rad >= 0.0f && m->state.theta_elec_rad < _2PI)) {
-    finish(ERR_SENSOR); return false;
+    finish(m, ERR_SENSOR); return false;
   }
   if (verify.baseline) verify.mechanical += wrapped(mech-verify.previous);
   verify.previous = mech;
@@ -507,7 +506,7 @@ static bool verification_step(motor_handle_t *m, uint16_t dt)
   error = wrapped(m->state.theta_elec_rad - angle_normalize(verify.target));
   if (settled || job.elapsed_us-verify.last_report_us >= 50000u) {
     cal_verify_sample_t *s = &verify.sample;
-    if (verify.pending) { finish(ERR_COMM); return false; }
+    if (verify.pending) { finish(m, ERR_COMM); return false; }
     s->sequence = verify.result.samples++;
     s->elapsed_ms = job.elapsed_us/1000u;
     s->phase = verify.stage == 0u ? 0u : (verify.leg < 4u ? 1u : 2u);
@@ -527,7 +526,7 @@ static bool verification_step(motor_handle_t *m, uint16_t dt)
   ++verify.tick;
   if ((verify.stage == 0u && verify.tick >= 140u) || (verify.stage == 2u && verify.tick >= 200u)) {
     if (verify.stage == 2u && ++verify.leg >= 8u) {
-      finish(verify.failed ? ERR_ALIGIN_FAILED : ERR_NONE); return false;
+      finish(m, verify.failed ? ERR_ALIGIN_FAILED : ERR_NONE); return false;
     }
     verify.from = verify.target; verify.tick = 0; verify.stage = 1u;
   } else if (verify.stage == 1u && verify.tick >= 90u) { verify.stage = 2u; verify.tick = 0; }
@@ -557,7 +556,7 @@ bool cal_verification_result(cal_verify_result_t *result)
   uint32_t irq; bool done;
   if (!result) return false;
   irq = __get_PRIMASK(); __disable_irq();
-  done = job.verifying && job.phase == P_DONE && !job.owner && !verify.pending;
+  done = job.verifying && job.phase == P_DONE && !cal_alignment_active(motor_get_handler()) && !verify.pending;
   if (done) *result = verify.result;
   __set_PRIMASK(irq); return done;
 }

@@ -8,7 +8,6 @@
 #include "foc_sense.h"
 #include "board.h"
 #include "motor.h"
-#include "control_mode.h"
 #include "error_types.h"
 #include "encoder/kth71xx.h"
 #include "dwt_profile_delay.h"
@@ -174,7 +173,7 @@ error_t mc_set_ctrl_mode(control_mode_t mode)
 {
   motor_handle_t *m = motor_get_handler();
   error_t ret;
-  if (!control_mode_is_supported(mode)) { return ERR_CTRL_MODE; }
+  if (mode >= CTRL_MODE_MAX) { return ERR_CTRL_MODE; }
   if (mode == CTRL_MODE_IDLE)
   {
     ret = mc_disable();

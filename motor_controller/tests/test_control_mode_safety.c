@@ -1,7 +1,6 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-#include "control_mode.h"
 #include "motor.h"
 #include "foc_fsm.h"
 #include "mc_interface.h"
@@ -227,9 +226,8 @@ int main(void) {
   (void)wire;
   for(mode=-2;mode<=255;++mode) {
     reset();
-    bool supported=expected(mode);
-    assert(control_mode_is_supported((control_mode_t)mode)==supported);
-    assert(mc_set_ctrl_mode((control_mode_t)mode)==(supported?ERR_NONE:ERR_CTRL_MODE));
+    bool admitted=(control_mode_t)mode<CTRL_MODE_MAX;
+    assert(mc_set_ctrl_mode((control_mode_t)mode)==(admitted?ERR_NONE:ERR_CTRL_MODE));
   }
   reset();foc_fsm_init(&motor);assert(motor.ctrl_mode==CTRL_MODE_SPEED_OPEN_LOOP);
   assert(mc_set_ctrl_mode(CTRL_MODE_CST)==ERR_NONE);
@@ -261,10 +259,9 @@ int main(void) {
   check_outer_ticks(CTRL_MODE_SPEED); check_outer_ticks(CTRL_MODE_POSITION);
   for(mode=-2;mode<=255;++mode) {
     reset();
-    assert(control_mode_is_supported((control_mode_t)mode)==expected(mode));
-    assert(control_mode_needs_pwm((control_mode_t)mode)==(expected(mode)&&mode!=CTRL_MODE_IDLE));
-    assert(mc_set_ctrl_mode((control_mode_t)mode)==(expected(mode)?ERR_NONE:ERR_CTRL_MODE));
-    if(!expected(mode)) assert(motor.ctrl_mode==CTRL_MODE_SPEED && clears==0);
+    bool admitted=(control_mode_t)mode<CTRL_MODE_MAX;
+    assert(mc_set_ctrl_mode((control_mode_t)mode)==(admitted?ERR_NONE:ERR_CTRL_MODE));
+    if(!admitted) assert(motor.ctrl_mode==CTRL_MODE_SPEED && clears==0);
   }
   reset(); motor.fsm=STATE_RUNNING;
   assert(mc_set_ctrl_mode(CTRL_MODE_POSITION)==ERR_STATE && motor.ctrl_mode==CTRL_MODE_SPEED);
@@ -275,21 +272,23 @@ int main(void) {
   reset(); motor.fsm=STATE_RUNNING;armed=1;runtime.run_enable=MOTOR_RUN_READY;assert(mc_set_ctrl_mode(CTRL_MODE_IDLE)==ERR_NONE && !armed && motor.fsm==STATE_IDLE);
   for(mode=1;mode<=255;++mode) {
     reset();motor.ctrl_mode=(control_mode_t)mode;
-    { error_t result=mc_enable(); if(result!=(expected(mode)?ERR_NONE:ERR_CTRL_MODE)) { printf("mode=%d result=%d state=%d done=%d\n",mode,result,motor.fsm,motor.current_offset_cal_done);fflush(stdout); } assert(result==(expected(mode)?ERR_NONE:ERR_CTRL_MODE)); }
-    if(!expected(mode)) {foc_fsm_request_running(&motor);assert(motor.fsm==STATE_IDLE);}
+    bool admitted=mode>=0 && mode<CTRL_MODE_MAX;
+    { error_t result=mc_enable(); if(result!=(admitted?ERR_NONE:ERR_CTRL_MODE)) { printf("mode=%d result=%d state=%d done=%d\n",mode,result,motor.fsm,motor.current_offset_cal_done);fflush(stdout); } assert(result==(admitted?ERR_NONE:ERR_CTRL_MODE)); }
+    if(!admitted) {foc_fsm_request_running(&motor);assert(motor.fsm==STATE_IDLE);}
   }
   for(mode=0;mode<=255;++mode) {
     reset();motor.ctrl_mode=(control_mode_t)mode;motor.fsm=STATE_RUNNING;armed=1;runtime.run_enable=MOTOR_RUN_READY;
     control_tick(&motor);
-    if(!expected(mode)) assert(!armed && motor.fsm==STATE_FAULT && (motor.fault.latched&FAULT_PARAM) && !sensed && !executed);
+    if(mode>=CTRL_MODE_MAX) assert(!armed && motor.fsm==STATE_FAULT && (motor.fault.latched&FAULT_PARAM) && !sensed && !executed);
     else if(mode==CTRL_MODE_IDLE) assert(!armed && motor.fsm==STATE_IDLE && !executed);
-    else assert(executed==(unsigned)mode && sensed==1);
+    else if(expected(mode)) assert(executed==(unsigned)mode && sensed==1);
+    else assert(!armed && motor.fsm==STATE_FAULT && (motor.fault.latched&FAULT_PARAM) && !executed);
   }
   reset();motor.ctrl_mode=CTRL_MODE_MIT;motor.fsm=STATE_RUNNING;armed=1;runtime.run_enable=MOTOR_RUN_READY;
   foc_fsm_loop(&motor,true,dwt_get_ticks());assert(!armed && motor.fsm==STATE_FAULT && motor.fault.latched);
   for(mode=0;mode<=255;++mode) {
     reset();wire=(uint8_t)mode;test_protocol_mode(&wire,1);
-    assert(reply_len==1 && reply_result==(unsigned)(expected(mode)?ERR_NONE:ERR_CTRL_MODE));
+    assert(reply_len==1 && reply_result==(unsigned)(mode<CTRL_MODE_MAX?ERR_NONE:ERR_CTRL_MODE));
   }
   reset(); wire=1; test_protocol_enable(&wire,1); assert(reply_len==1 && reply_result==ERR_NONE);
   reset(); wire=1; motor.fault.latched=FAULT_PARAM; test_protocol_enable(&wire,1); assert(reply_result==ERR_FAULT_LATCHED);

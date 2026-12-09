@@ -7,7 +7,6 @@
 #include "sweep/sweep_protocol.h"
 #include "common.h"
 #include "sweep/sweep_record.h"
-#include "control_mode.h"
 #include "foc_fsm.h"
 #include "foc_fault.h"
 #include "foc_sense.h"

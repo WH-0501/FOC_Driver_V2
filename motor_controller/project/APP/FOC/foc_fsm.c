@@ -1,6 +1,5 @@
 #include "foc_fsm.h"
 #include "foc.h"
-#include "control_mode.h"
 #include "motor.h"
 #include "foc_fault.h"
 #include "foc_calibration.h"
@@ -76,18 +75,21 @@ static void foc_fsm_on_run(motor_handle_t *m, fsm_state_t state, bool outer_tick
       /* 等待 mc_enable / foc_fsm_request_running 显式请求，不自动进入标定链 */
       break;
     case STATE_IDENTIFICATION:
+    {
+      bool running = foc_ident_run_isr(m);
+      if (!running && !motor_fault_is_latched(m))
+      {
+        if (motor_is_armed(m) || foc_ident_active(m)) motor_disarm(m);
+        foc_fsm_next_state(m, STATE_IDLE);
+      }
+      break;
+    }
     case STATE_ELECTRICAL_ALIGNMENT:
     {
-      bool running = state == STATE_IDENTIFICATION ? foc_ident_run_isr(m) : cal_alignment_step(m);
-      if (motor_fault_is_latched(m))
+      bool running = cal_alignment_step(m);
+      if (!running)
       {
-        foc_on_fault_latched(m);
-      }
-      else if (!running)
-      {
-        if (motor_is_armed(m) ||
-            (state == STATE_IDENTIFICATION ? foc_ident_active(m) : cal_alignment_active(m)))
-          motor_disarm(m);
+        if (motor_is_armed(m) || cal_alignment_active(m)) motor_disarm(m);
         foc_fsm_next_state(m, STATE_IDLE);
       }
       break;
@@ -96,22 +98,9 @@ static void foc_fsm_on_run(motor_handle_t *m, fsm_state_t state, bool outer_tick
     case STATE_ANTICOGGING:
       break;
     case STATE_RUNNING:
-      if (motor_fault_is_latched(m) || (m->fsm == STATE_FAULT))
-      {
-        foc_on_fault_latched(m);
-        break;
-      }
-      if (!control_mode_needs_pwm(m->ctrl_mode))
-      {
-        motor_disarm(m);
-        if (m->ctrl_mode == CTRL_MODE_IDLE) { foc_fsm_next_state(m, STATE_IDLE); }
-        else
-        {
-          motor_fault_raise(m, FAULT_PARAM);
-          foc_fsm_next_state(m, STATE_FAULT);
-        }
-        break;
-      }
+      /* A fault already latched must not produce another current sample.
+       * The common tail below performs the shutdown. */
+      if (motor_fault_is_latched(m)) break;
       /* Wake-up is foreground-only. A disarm revokes permission to run;
        * neither a raw RUNNING request nor this ISR may re-enable hardware. */
       if (motor_runtime(m)->run_enable == MOTOR_RUN_WAKING) break;
@@ -128,6 +117,12 @@ static void foc_fsm_on_run(motor_handle_t *m, fsm_state_t state, bool outer_tick
     default:
       break;
   }
+
+  if (motor_fault_is_latched(m) || m->fsm == STATE_FAULT)
+  {
+    foc_on_fault_latched(m);
+  }
+
 }
 
 void foc_fsm_init(motor_handle_t *m)
@@ -148,6 +143,7 @@ void foc_fsm_init(motor_handle_t *m)
   rt->fsm_enter_pending = 0u;
   rt->fsm_active_state = STATE_IDLE;
   rt->run_enable = MOTOR_RUN_OFF;
+  rt->cal_job = MOTOR_CAL_OFF;
   m->ctrl_mode = FOC_DEFAULT_CTRL_MODE;
   m->fsm = STATE_IDLE;
 }
@@ -190,7 +186,7 @@ error_t foc_fsm_request_running(motor_handle_t *m)
   irq = __get_PRIMASK(); __disable_irq();
   if (motor_fault_is_latched(m) || m->fsm == STATE_FAULT) err = ERR_FAULT_LATCHED;
   else if (!m->current_offset_cal_done) err = ERR_OFFSET_CAL;
-  else if (!control_mode_needs_pwm(m->ctrl_mode)) err = ERR_CTRL_MODE;
+  else if (m->ctrl_mode >= CTRL_MODE_MAX) err = ERR_CTRL_MODE;
   else if (foc_fsm_is_calibrating(m->fsm)) err = ERR_CALIBRATING;
   else if (m->fsm != STATE_IDLE || motor_is_armed(m))
   {

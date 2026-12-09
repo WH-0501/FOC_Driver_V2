@@ -188,8 +188,8 @@ APP_STATIC_INLINE void clarke_transform(float xa, float xb, float xc, float *x_a
   /* All three currents are measured: remove zero-sequence from alpha as
    * beta already does. This is an instantaneous spatial transform, NOT a
    * time filter. Keep phase-current samples unchanged for protection/debug. */
-  *x_alpha = xa;
-  // *x_alpha = (2.0f * xa - xb - xc) * ONE_DIV_3;
+  // *x_alpha = xa;
+  *x_alpha = (2.0f * xa - xb - xc) * ONE_DIV_3;
   *x_beta = (xb - xc) * ONE_DIV_SQRT_3;
   // 等价于:
   // *x_beta = ONE_DIV_SQRT_3 * xa + TWO_DIV_SQRT_3 * xb;
