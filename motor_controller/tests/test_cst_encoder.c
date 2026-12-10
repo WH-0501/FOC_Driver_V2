@@ -102,7 +102,7 @@ static void check_window(void) {
   irq_mask=1u; assert(encoder_estimate_velocity(&motor) && irq_mask==1u);
   irq_mask=0u; assert(!encoder_estimate_velocity(&motor) && !irq_mask);
   assert(reads[0]==sr && reads[1]==jr);
-  float tau=1e6f/(_2PI*FOC_MEAS_LPF_FC_HZ);
+  float tau=FOC_VEL_LPF_TAU;
   float speed=10.0f*RAW_ANGLE_U16_TO_RAD/50e-6f*(100000.0f/(100000.0f+tau));
   assert(fabsf(motor.state.shaft.velocity_rad_s-speed)<0.001f);
   assert(fabsf(motor.state.joint.velocity_rad_s-motor.state.shaft.velocity_rad_s*s_inv_gear_ratio)<0.001f);
@@ -130,7 +130,7 @@ static void check_crc(void) {
   }
   float dt=100.0f*FW_FOC_OUTER_LOOP_DIV;
   float expected=RAW_ANGLE_U16_TO_RAD/50e-6f*
-                 dt/(dt+1e6f/(_2PI*FOC_MEAS_LPF_FC_HZ));
+                 dt/(dt+FOC_VEL_LPF_TAU);
   if (dual) assert(fabsf(motor.state.joint.velocity_rad_s-motor.state.shaft.velocity_rad_s*s_inv_gear_ratio)<0.001f);
   else assert(fabsf(motor.state.joint.velocity_rad_s-expected)<0.001f);
 }
@@ -184,8 +184,8 @@ int main(int argc, char **argv) {
     reset();
     cycle_counter = UINT32_MAX - 120u; /* Single-axis position timing crosses zero. */
     foc_sense_update_timed(&motor, &marks, true);
-    assert(marks.joint_position_ticks == (dual ? 0u : 37u));
-    assert(marks.velocity_ticks == 37u);
+    assert((uint32_t)(marks.position_end - marks.current_end) == 37u);
+    assert((uint32_t)(marks.encoder_end - marks.position_end) == 37u);
   }
   check_schedule();
 #if FOC_ENCODER_USE_PLL
@@ -193,5 +193,5 @@ int main(int argc, char **argv) {
 #else
   check_window(); check_crc(); check_shaft_protection_sample(); check_delayed_estimate_and_reset();
 #endif
-  printf("PASS %s, outer divisor %u, PLL %u\n",argv[1],(unsigned)FW_FOC_OUTER_LOOP_DIV,(unsigned)FOC_ENCODER_USE_PLL);
+  printf("PASS %s, outer divisor %u, PLL %u, fixed period %u\n",argv[1],(unsigned)FW_FOC_OUTER_LOOP_DIV,(unsigned)FOC_ENCODER_USE_PLL,(unsigned)USE_VEL_PERIOD);
 }

@@ -25,9 +25,9 @@ def check(work):
     dual = work/'encoder_dual.c'
     dual.write_text(dual_source, encoding='utf-8')
     boards = {'single': production, 'dual': dual}
-    for board, divisor, pll in product(boards, (1, 5), (0, 1)):
-        exe = work / f'encoder_{board}_{divisor}_{pll}.exe'
-        cmd = ['cl','/nologo','/O2','/TC','/std:c11','/utf-8',f'/DFW_FOC_OUTER_LOOP_DIV={divisor}', f'/DFOC_ENCODER_USE_PLL={pll}',
+    for board, divisor, pll, fixed in product(boards, (1, 5), (0, 1), (0, 1)):
+        exe = work / f'encoder_{board}_{divisor}_{pll}_{fixed}.exe'
+        cmd = ['cl','/nologo','/O2','/TC','/std:c11','/utf-8',f'/DFW_FOC_OUTER_LOOP_DIV={divisor}', f'/DFOC_ENCODER_USE_PLL={pll}', f'/DUSE_VEL_PERIOD={fixed}',
                '/I'+str(work),'/I'+str(tests/'c06_support'),'/I'+str(app),'/I'+str(app/'FOC'),
                '/I'+str(app/'Driver'),'/I'+str(app/'config'),'/I'+str(app.parent/'Board'),str(tests/'test_cst_encoder.c'),str(boards[board]),str(app/'FOC/foc_filter.c'),str(app/'FOC/foc_sense.c'),'/Fe:'+str(exe)]
         batch = work / 'build.cmd'

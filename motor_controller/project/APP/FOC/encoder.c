@@ -187,10 +187,10 @@ void encoder_update(motor_handle_t *m, bool outer_loop_skip)
    * 速度用的是 32 位无符号相减，10 - 65530 变成约 4294901776 µs.m
    * 
    */
-#ifndef USE_VEL_PERIOD
-  s_sample_time_us += (uint16_t)(board_time_us() - s_sample_time_us);
-#else
+#if USE_VEL_PERIOD
   s_sample_time_us = (uint32_t)FOC_VEL_PERIOD_US;
+#else
+  s_sample_time_us += (uint32_t)(board_time_us() - s_sample_time_us);
 #endif
   update_axis_position(m, ENCODER_ROLE_SHAFT, s_sample_time_us);
   m->state.theta_elec_rad = electrical_angle(m, m->state.shaft.angle_rad);
@@ -217,30 +217,32 @@ static bool estimate_axis_velocity(motor_handle_t *m, encoder_role_t role)
   encoder_observer_t *u = &s_observers[role];
   if (!u->valid) return false;
 
-#ifndef USE_VEL_PERIOD
   uint32_t dt_us = u->time_us - u->velocity_time_us;
   if (dt_us == 0u && u->velocity_valid) return false;
-#endif
 
   encoder_sample_t *sample = role == ENCODER_ROLE_SHAFT ? &m->state.shaft : &m->state.joint;
   int32_t delta = (int32_t)u->pending_counts;
-#ifndef USE_VEL_PERIOD
+  /* The fixed coefficients are valid only for a complete nominal outer period.
+   * Failed SPI frames or delayed consumers must use their actual elapsed time. */
+#if USE_VEL_PERIOD
+  bool nominal_period = dt_us == (uint32_t)(FOC_VEL_PERIOD_US + 0.5f);
+  if (nominal_period)
+    u->raw_velocity_rad_s = (float)delta * RAW_ANGLE_U16_TO_RAD * FOC_INV_VEL_MEAS_PERIOD;
+  else
+#endif
   u->raw_velocity_rad_s = (dt_us && delta) ?
       (float)delta * RAW_ANGLE_U16_TO_RAD / ((float)dt_us * 1.0e-6f) : 0.0f;
-#else
-  u->raw_velocity_rad_s = (delta) ?
-      (float)delta * RAW_ANGLE_U16_TO_RAD * FOC_INV_VEL_MEAS_PERIOD : 0.0f;
-#endif
 #if FOC_ENCODER_USE_PLL
   sample->velocity_rad_s = axis_direction(m, role) * u->pll.vel_counts * RAW_ANGLE_U16_TO_RAD;
 #else
-#ifndef USE_VEL_PERIOD
   /* 一阶低通滤波器系数 α = dt / (dt + τ) */
-  float alpha = (float)dt_us / ((float)dt_us + FOC_VEL_LPF_TAU);
-  sample->velocity_rad_s = lpf1_blend(alpha, u->raw_velocity_rad_s, sample->velocity_rad_s);
+#if USE_VEL_PERIOD
+  float alpha = nominal_period ? FOC_VEL_LPF_ALPHA :
+      (float)dt_us / ((float)dt_us + FOC_VEL_LPF_TAU);
 #else
-  sample->velocity_rad_s = lpf1_blend(FOC_VEL_LPF_ALPHA, u->raw_velocity_rad_s, sample->velocity_rad_s);
+  float alpha = (float)dt_us / ((float)dt_us + FOC_VEL_LPF_TAU);
 #endif
+  sample->velocity_rad_s = lpf1_blend(alpha, u->raw_velocity_rad_s, sample->velocity_rad_s);
 #endif
   u->pending_counts = 0u;
   u->velocity_time_us = u->time_us;
