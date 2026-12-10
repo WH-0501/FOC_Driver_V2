@@ -173,24 +173,19 @@ void encoder_update(motor_handle_t *m, bool outer_loop_skip)
 {
   if (m == NULL) return;
 
-  /**
-   * 取 16 位计数器从上一次到现在的增量. 
-   * (uint16_t) 只留低 16 位，所以减掉的是上次锁存的计数值。
-   * 计数器从 65530 绕到 10，差是 16 µs，加回去得到 65546，低 16 位又等于当前硬件值 10
-   * 例：
-   * 上次 s_sample_time_us	本次 board_time_us()	低 16 位差	累加后
-   * 0	50	50	50
-   * 50	100	50	100
-   * 65530	10	16	65546  // (10 - 65530) + 65536 = 16
-   * 65546	60	50	65596  // (60 - 65546) + 65536 = 50
-   * 以第三行为例，如果写成 s_sample_time_us = board_time_us()，值会从 65530 跳回 10，
-   * 速度用的是 32 位无符号相减，10 - 65530 变成约 4294901776 µs.m
-   * 
-   */
+  /* Absolute timestamp. Velocity and the PLL subtract the previous value, so a
+   * fixed period must accumulate. encoder_update runs once per current sample;
+   * the outer-loop interval is that period times FW_FOC_OUTER_LOOP_DIV. */
 #if USE_VEL_PERIOD
-  s_sample_time_us = (uint32_t)FOC_VEL_PERIOD_US;
+  s_sample_time_us += (uint32_t)(FOC_CURRENT_PERIOD_S * 1.0e6f + 0.5f);
 #else
-  s_sample_time_us += (uint32_t)(board_time_us() - s_sample_time_us);
+  /**
+   * 取 16 位计数器从上一次到现在的增量.
+   * (uint16_t) 只留低 16 位，所以减掉的是上次锁存的计数值。
+   * 计数器从 65530 绕到 10，差是 16 µs，加回去得到 65546，低 16 位又等于当前硬件值 10。
+   * 若写成 s_sample_time_us = board_time_us()，绕回后 32 位无符号相减会得到约 71.6 分钟。
+   */
+  s_sample_time_us += (uint16_t)(board_time_us() - s_sample_time_us);
 #endif
   update_axis_position(m, ENCODER_ROLE_SHAFT, s_sample_time_us);
   m->state.theta_elec_rad = electrical_angle(m, m->state.shaft.angle_rad);

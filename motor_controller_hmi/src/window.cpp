@@ -654,12 +654,13 @@ void Window::updateScopeProfile() {
     debugMoreSignals_->setVisible(debug);
     for (int c = 0; c < channelCount; ++c) {
         QSignalBlocker blocker(channelBoxes_[c]);
-        bool primary = c == 0 || c == 1 || c == 2 || c == 3 || c == 5 || c == 6 || c == 11;
+        bool primary = c == 0 || c == 1 || c == 2 || c == 3 || c == 5 || c == 6 || c == 11 || c == 28;
         channelBoxes_[c]->setVisible(debug ? primary || debugMoreSignals_->isChecked() || scope_->visible[c]
                                            : c < normalChannelCount);
         channelBoxes_[c]->setText(scope_->aliases.value(c));
         channelBoxes_[c]->setChecked(scope_->visible[c]);
-        channelBoxes_[c]->setToolTip(debug    ? "设备调试快照；给定与反馈来自同一帧，时间轴为本环PID更新时间"
+        channelBoxes_[c]->setToolTip(debug && c == 28 ? "速度环 v6 同步快照；传感器原始单圈角 [0, 2π)，未做方向/零位/PLL处理。旧固件无此值。"
+                                     : debug ? "设备调试快照；给定与反馈来自同一帧，时间轴为本环PID更新时间"
                                      : c >= 9 ? "主机已提交目标，不表示设备执行确认"
                                               : "设备正常遥测");
     }
@@ -936,7 +937,7 @@ QWidget *Window::scopePage() {
         if (scopeProfile_->currentIndex() != 1)
             return;
         for (int c = 0; c < channelCount; ++c) {
-            bool primary = c == 0 || c == 1 || c == 2 || c == 3 || c == 5 || c == 6 || c == 11;
+            bool primary = c == 0 || c == 1 || c == 2 || c == 3 || c == 5 || c == 6 || c == 11 || c == 28;
             channelBoxes_[c]->setVisible(primary || more || scope_->visible[c]);
         }
     });

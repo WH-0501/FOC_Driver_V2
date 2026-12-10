@@ -8,6 +8,10 @@ enum { MOTOR_CAL_OFF, MOTOR_CAL_IDENT, MOTOR_CAL_ALIGN };
 typedef struct {
   float current_soft_speed_rad_s,current_iq_limited;
   bool current_speed_limited,shaft_hard_overspeed_enabled;
+  float speed_debug_shaft_angle_raw_rad;
+  float speed_debug_iq,speed_debug_id,speed_debug_reference;
+  uint32_t speed_debug_tick;
+  bool speed_debug_valid;
   uint8_t outer_loop_skip;  /* Remaining inner ticks before the next outer update. */
   uint8_t fsm_enter_pending, fsm_active_state;
   volatile uint8_t run_enable;

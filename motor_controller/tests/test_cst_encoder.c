@@ -172,9 +172,39 @@ static void check_pll_rates(void) {
   float joint_speed=0.5f*shaft_speed;
   assert(fabsf(motor.state.joint.velocity_rad_s-joint_speed)<0.08f*shaft_speed);
   sample(3201,3499,20000,true,true); /* Re-anchor after a long sampling gap. */
+#if USE_VEL_PERIOD
+  /* The fixed current-period clock does not observe the wall-clock gap. */
+  assert(fabsf(motor.state.shaft.velocity_rad_s-shaft_speed)<0.08f*shaft_speed);
+#else
   assert(motor.state.shaft.velocity_rad_s==0 && motor.state.joint.velocity_rad_s==0);
+#endif
 }
 #endif
+
+/* Regression: a changing angle must not leave speed stuck at zero in fixed
+ * period mode. Exercise the observed 10 RPM output / 50:1 gearbox case. */
+static void check_low_speed_feedback(void) {
+  for (int dir=-1; dir<=1; dir+=2) {
+    reset();
+    motor.config.param.direction=dir;
+    motor.config.param.gear_ratio=50.0f;
+    s_inv_gear_ratio=0.02f;
+    double sum=0.0; unsigned samples=0;
+    for (unsigned i=0; i<=3000; ++i) {
+      /* Ramp into motion so the optional PLL can acquire without triggering
+       * its innovation gate on an instantaneous speed step. */
+      double travel=i<=1000 ? (double)i*i/2000.0 : (double)i-500.0;
+      int count=1000+(int)(travel*8192.0*500.0/60.0*50e-6);
+      bool outer=i%FW_FOC_OUTER_LOOP_DIV==0u;
+      sample(count,0,50,outer,true);
+      if(i>2000 && outer) {sum+=motor.state.joint.velocity_rad_s; ++samples;}
+    }
+    float expected=dir*RPM_TO_RAD_PER_SEC(10.0f);
+    if (!samples || fabsf((float)(sum/samples)-expected)>=0.01f*fabsf(expected))
+      fprintf(stderr,"low speed: dir=%d mean=%f expected=%f\n",dir,sum/samples,expected);
+    assert(samples>0 && fabsf((float)(sum/samples)-expected)<0.01f*fabsf(expected));
+  }
+}
 
 int main(int argc, char **argv) {
   assert(argc==2 && (!strcmp(argv[1],"single") || !strcmp(argv[1],"dual")));
@@ -188,6 +218,7 @@ int main(int argc, char **argv) {
     assert((uint32_t)(marks.encoder_end - marks.position_end) == 37u);
   }
   check_schedule();
+  check_low_speed_feedback();
 #if FOC_ENCODER_USE_PLL
   check_pll_rates();
 #else

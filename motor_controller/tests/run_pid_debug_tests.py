@@ -10,15 +10,15 @@ a = p.parse_args()
 root = Path(__file__).resolve().parents[1]
 src = (root/'project/APP/comm/protocol/custom/can_fd_custom.c').read_text(encoding='utf-8')
 
-def function(name):
-    match = re.search(r'^static (?:void|bool|uint16_t) '+name+r'\([^;]*?\)\s*\{', src, re.M)
+def function(name, source=src):
+    match = re.search(r'^static (?:void|bool|uint16_t|float) '+name+r'\([^;]*?\)\s*\{', source, re.M)
     start = match.start()
-    end = src.index('{', start)+1
+    end = source.index('{', start)+1
     depth = 1
     while depth:
-        depth += (src[end] == '{') - (src[end] == '}')
+        depth += (source[end] == '{') - (source[end] == '}')
         end += 1
-    return src[start:end]+'\n'
+    return source[start:end]+'\n'
 
 code = r'''
 #include <stdint.h>
@@ -40,6 +40,18 @@ static unsigned sent;
 static bool blocked, iap;
 static uint8_t last[62],cmds[16];
 static unsigned s_node_id=1;
+static bool pid_fail;
+uint32_t dwt_get_ticks(void) { return ticks; }
+uint32_t dwt_elapsed_us(uint32_t a, uint32_t b) { return b-a; }
+error_t foc_pid_calc(pid_state_t *pid, const pid_param_t *param, float target, float feedback, float *out) {
+ (void)param; if(pid_fail) return ERR_PARAM;
+ pid->timestamp+=250; pid->feedback=feedback; pid->target=target;
+ *out=pid->last_output=.14f; return ERR_NONE;
+}
+static float payload_float(unsigned offset) {
+ uint32_t bits=((uint32_t)last[offset]<<24)|((uint32_t)last[offset+1]<<16)|((uint32_t)last[offset+2]<<8)|last[offset+3];
+ float value; memcpy(&value,&bits,4); return value;
+}
 static uint32_t __get_PRIMASK(void){return 0;}
 static void __disable_irq(void){}
 static void __set_PRIMASK(uint32_t x){(void)x;}
@@ -51,6 +63,7 @@ static bool can_fd_custom_send_frame(unsigned id,uint8_t cmd,const uint8_t *p,un
 }
 '''
 code += function("can_fd_debug_us_u16")+function("can_fd_debug_send")+function("can_fd_debug_clock")+function("can_fd_debug_poll")
+code += function("foc_speed_loop", (root/'project/APP/FOC/foc.c').read_text(encoding='utf-8'))
 code += r'''
 int main(void){
  runtime.foc_control_loop_us=0x1234;
@@ -72,6 +85,18 @@ int main(void){
  for(int i=0;i<301;i++){ticks+=10000;can_fd_debug_clock();}
  assert(s_debug_mask==7); /* persistent across 16-bit wraps, no renewal */
  s_debug_mask=1;s_debug_age=0;iap=true;can_fd_debug_clock();assert(s_debug_mask==0);
+ motor.ctrl_mode=CTRL_MODE_SPEED; motor.state.shaft.counts=2048;
+ motor.state.joint.velocity_rad_s=2.1f; motor.state.i_q=.13f; motor.state.i_d=.01f;
+ assert(foc_speed_loop(&motor,2.0f)==.14f);
+ /* Emulate intervening current ticks and a new foreground command before TX. */
+ motor.state.shaft.counts=4096;motor.state.i_q=.9f;motor.state.i_d=.8f;motor.ref.speed_rad_s=3.0f;
+ can_fd_debug_send(1);assert(last[0]==6 && last[1]==9);
+ assert(payload_float(6)==2.0f && payload_float(10)==2.1f);
+ assert(payload_float(14)==.13f && payload_float(18)==.01f && payload_float(30)==.14f);
+ assert(payload_float(58)==2048.0f*RAW_ANGLE_U16_TO_RAD);
+ assert(last[2]==0 && last[3]==0 && last[4]==0 && last[5]==250);
+ motor.velocity_pid.timestamp=0;can_fd_debug_send(1);assert(last[0]==5);
+ pid_fail=true;foc_speed_loop(&motor,2.0f);assert(!runtime.speed_debug_valid);
  puts("PASS debug: one frame/loop, endian, active flag, normal off, busy retry, fairness, rate, persistent subscription, IAP");
  return 0;
 }

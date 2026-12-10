@@ -191,6 +191,30 @@ class CoreTests : public QObject {
         QCOMPARE(timed->values[20], 1234.0);
         QCOMPARE(timed->values[26], 4.0);
         QCOMPARE(timed->values[27], 22.0);
+        QVERIFY(std::isnan(timed->values[28])); // v5 padding is not an angle.
+        payload[0] = 6;
+        qToBigEndian<quint32>(0x3fc00000U, payload.data() + 58); // 1.5 rad
+        auto angular = decodeDebug({7, pack(1, 0xba, payload), 99});
+        QVERIFY(angular);
+        QCOMPARE(angular->values[28], 1.5);
+        QCOMPARE(angular->values[27], 22.0);
+        auto json = response(0xba, payload, Version::V2);
+        QCOMPARE(json["shaft_angle_raw_rad"].toDouble(), 1.5);
+        QVERIFY(std::abs(json["kp"].toDouble() - .9) < 1e-6);
+        QTemporaryDir angularDir;
+        auto angularPath = angularDir.filePath("angle.csv");
+        QVERIFY(exportCsv(angularPath, {*angular}));
+        QFile angularFile(angularPath);
+        QVERIFY(angularFile.open(QIODevice::ReadOnly));
+        auto angularLines = angularFile.readAll().split('\n');
+        QCOMPARE(angularLines[0].trimmed().split(',').last(), QByteArray("shaft_angle_raw_rad"));
+        QCOMPARE(angularLines[1].trimmed().split(',').last().toDouble(), 1.5);
+        QCOMPARE(angularLines[1].split(',')[6].toDouble(), angular->values[2]);
+        QCOMPARE(angularLines[1].split(',')[10].toDouble(), angular->values[6]);
+        qToBigEndian<quint32>(0x7fc00000U, payload.data() + 58);
+        QVERIFY(!decodeDebug({7, pack(1, 0xba, payload), 99}));
+        payload[0] = 5; // Older frames ignore reserved bytes, including NaN patterns.
+        QVERIFY(decodeDebug({7, pack(1, 0xba, payload), 99}));
         qToBigEndian<quint32>(0x7fc00000U, payload.data() + 6);
         QVERIFY(!decodeDebug({7, pack(1, 0xba, payload), 99}));
         QVERIFY(!response(0xba, payload, Version::V2)["valid"].toBool());
@@ -230,8 +254,9 @@ class CoreTests : public QObject {
         QVERIFY(f.open(QIODevice::ReadOnly));
         auto lines = f.readAll().split('\n');
         QVERIFY(lines[0].contains("device_time_s"));
-        QCOMPARE(lines[0].split(',').size(), 32);
-        QCOMPARE(lines[1].split(',').size(), 32);
+        QCOMPARE(lines[0].split(',').size(), 33);
+        QCOMPARE(lines[1].split(',').size(), 33);
+        QVERIFY(lines[1].trimmed().endsWith(',')); // Missing angle stays blank, not zero.
         std::atomic<bool> cancelled{true};
         QVERIFY(!exportCsv(dir.filePath("cancelled.csv"), data, &error, &cancelled));
         QVERIFY(!QFile::exists(dir.filePath("cancelled.csv")));

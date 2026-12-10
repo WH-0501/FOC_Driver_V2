@@ -636,7 +636,7 @@ static bool exportDebugCsv(const QString &path, const std::vector<Sample> &sampl
     out.setRealNumberPrecision(12);
     out << "device_time_s,node,loop,epoch,feedback,error,iq_A,id_A,pid_dt_s,integral,output,vbus_V,shaft_rad_"
            "s,kp,ki_config,reference,limit,i_limit,ramp,p_term,ki_effective,active,tick_us,flags,"
-           "cur_loop_us,vel_loop_us,pos_loop_us,ctrl_run_us,control_loop_us,sense_update_us,current_sense_us,encoder_update_us\n";
+           "cur_loop_us,vel_loop_us,pos_loop_us,ctrl_run_us,control_loop_us,sense_update_us,current_sense_us,encoder_update_us,shaft_angle_raw_rad\n";
     for (const auto &s : samples) {
         if (cancel && cancel->load()) {
             file.cancelWriting();

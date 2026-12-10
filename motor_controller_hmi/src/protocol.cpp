@@ -36,7 +36,8 @@ QStringList debugChannelNames(int loop) {
             "foc_control_loop · µs",
             "foc_sense_update · µs",
             "相电流采样 · µs",
-            "encoder_update · µs"};
+            "encoder_update · µs",
+            "电机轴原始机械角 · rad"};
 }
 static bool decodeDebugFloats(const Frame &f, int count, const int *mapping, Sample &s) {
     for (int k = 0; k < count; ++k) {
@@ -53,7 +54,7 @@ std::optional<Sample> decodeDebug(const Frame &f) {
     if (f.bytes.size() != 64 || quint8(f.bytes[1]) < 0xb9 || quint8(f.bytes[1]) > 0xbb)
         return {};
     const quint8 ver = quint8(f.bytes[2]);
-    if (ver != 1 && ver != 2 && ver != 3 && ver != 4 && ver != 5)
+    if (ver < 1 || ver > 6)
         return {};
     Sample s;
     s.node = f.node;
@@ -102,6 +103,14 @@ std::optional<Sample> decodeDebug(const Frame &f) {
         s.values[25] = u16(f.bytes, 54);
         s.values[26] = u16(f.bytes, 56);
         s.values[27] = u16(f.bytes, 58);
+        if (ver == 6) {
+            quint32 bits = qFromBigEndian<quint32>(f.bytes.constData() + 60);
+            float angle;
+            memcpy(&angle, &bits, 4);
+            if (!std::isfinite(angle) || angle < 0 || angle >= 2 * std::numbers::pi)
+                return {};
+            s.values[28] = angle;
+        }
     }
     s.values[1] = s.values[11] - s.values[0];
     // An upper-layer command is not the limited/cascaded PID input. Do not
@@ -596,7 +605,7 @@ QJsonObject response(quint8 c, const QByteArray &p, Version) {
             }
         }
     }
-    if (c >= 0xb9 && c <= 0xbb && p.size() == 62 && (p[0] >= 1 && p[0] <= 5)) {
+    if (c >= 0xb9 && c <= 0xbb && p.size() == 62 && (p[0] >= 1 && p[0] <= 6)) {
         auto decoded = decodeDebug({1, QByteArray(1, 0) + QByteArray(1, char(c)) + p, 0});
         if (!decoded)
             return {{"valid", false}};
@@ -606,14 +615,14 @@ QJsonObject response(quint8 c, const QByteArray &p, Version) {
         o["tick_us"] = double(qFromBigEndian<quint32>(p.constData() + 2));
         QStringList keys = {"reference", "feedback",    "iq", "id",        "dt",    "integral", "output",
                             "vbus",      "shaft_speed", "kp", "ki_config", "limit", "i_limit",  "ramp"};
-        const int floatCount = p[0] == 3 ? 11 : (p[0] == 2 ? 12 : 14);
-        for (int k = 0; k < floatCount; k++) {
-            quint32 bits = qFromBigEndian<quint32>(p.constData() + 6 + k * 4);
-            float val;
-            memcpy(&val, &bits, 4);
-            if (std::isfinite(val))
-                o[keys[k]] = val;
+        constexpr int mapping[] = {11, 0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14};
+        for (int k = 0; k < keys.size(); k++) {
+            double value = decoded->values[mapping[k]];
+            if (std::isfinite(value))
+                o[keys[k]] = value;
         }
+        if (std::isfinite(decoded->values[28]))
+            o["shaft_angle_raw_rad"] = decoded->values[28];
         if (p[0] == 2) {
             o["cur_loop_us"] = u16(p, 54);
             o["vel_loop_us"] = u16(p, 56);
@@ -625,7 +634,7 @@ QJsonObject response(quint8 c, const QByteArray &p, Version) {
             o["pos_loop_us"] = u16(p, 54);
             o["ctrl_run_us"] = u16(p, 56);
             o["control_loop_us"] = u16(p, 58);
-        } else if (p[0] == 5) {
+        } else if (p[0] >= 5) {
             o["cur_loop_us"] = u16(p, 42);
             o["vel_loop_us"] = u16(p, 44);
             o["pos_loop_us"] = u16(p, 46);

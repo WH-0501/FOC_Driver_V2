@@ -232,6 +232,7 @@ static float foc_speed_loop(motor_handle_t *m, float target_speed)
 
   if (m == NULL) return iq_cmd;
   start_ticks = dwt_get_ticks();
+  if (rt != NULL) rt->speed_debug_valid = false;
   if (foc_pid_calc(&m->velocity_pid,
                   &m->config.pid.velocity,
                   target_speed,
@@ -239,6 +240,15 @@ static float foc_speed_loop(motor_handle_t *m, float target_speed)
                   &iq_cmd) != ERR_NONE)
   {
     iq_cmd = 0.0f;
+  }
+  else if (rt != NULL)
+  {
+    rt->speed_debug_shaft_angle_raw_rad = (float)m->state.shaft.counts * RAW_ANGLE_U16_TO_RAD;
+    rt->speed_debug_iq = m->state.i_q;
+    rt->speed_debug_id = m->state.i_d;
+    rt->speed_debug_reference = m->ref.speed_rad_s;
+    rt->speed_debug_tick = m->velocity_pid.timestamp;
+    rt->speed_debug_valid = true;
   }
   if (rt != NULL)
   {

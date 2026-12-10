@@ -622,6 +622,18 @@ static bool can_fd_debug_send(unsigned loop)
   f[7] = s_motor->state.vbus_filtered;
   f[8] = cfg.kp;
   stamp = pid.timestamp;
+  if (loop == 1u && rt != NULL && rt->speed_debug_valid && rt->speed_debug_tick == stamp)
+  {
+    /* Keep angle/current/feedback/output tied to the same speed PID update,
+     * even if foreground transmission occurs several current ticks later. */
+    p[0] = CAN_FD_DEBUG_SPEED_PAYLOAD_VERSION;
+    f[0] = rt->speed_debug_reference;
+    f[2] = rt->speed_debug_iq;
+    f[3] = rt->speed_debug_id;
+    memcpy(&raw, &rt->speed_debug_shaft_angle_raw_rad, 4u);
+    p[58] = (uint8_t)(raw >> 24); p[59] = (uint8_t)(raw >> 16);
+    p[60] = (uint8_t)(raw >> 8); p[61] = (uint8_t)raw;
+  }
   p[1] = 8u | (active ? 1u : 0u) | (cfg.ramp > 0.0f ? 2u : 0u) |
     (s_motor->fsm == STATE_FAULT ? 4u : 0u);
 

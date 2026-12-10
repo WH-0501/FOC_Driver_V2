@@ -141,7 +141,7 @@ void Scope::resetView() {
 int Scope::scaleGroup(int c) const {
     if (debugProfile)
         // The PID timing block occupies the trailing channels, including nested timings.
-        return c >= 20 && c < channelCount ? 20 : (c == 11 ? 0 : c);
+        return c >= 20 && c <= 27 ? 20 : (c == 11 ? 0 : c);
     return c == 9 ? 6 : c == 10 ? 5 : c == 11 ? 0 : c;
 }
 double Scope::timeAt(double x) const {

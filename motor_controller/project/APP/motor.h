@@ -32,6 +32,13 @@ typedef struct
   float current_iq_limited;       ///< Final current-loop reference after all limits [A]
   bool current_speed_limited;
 
+  /* Speed PID diagnostic inputs latched in the same ISR iteration as its output.
+   * Raw encoder angle: sensor coordinates, single turn, no direction/zero/PLL. */
+  float speed_debug_shaft_angle_raw_rad;
+  float speed_debug_iq, speed_debug_id, speed_debug_reference;
+  uint32_t speed_debug_tick;
+  bool speed_debug_valid;
+
   float open_loop_uq;              ///< 开环 Uq 参考值 VF
   float open_loop_iq;              ///< 开环 Iq 参考值 IF
   float open_loop_omega;           ///< 开环速度参考 [rad/s]（与 ref.speed_rad_s 同系）

@@ -32,6 +32,8 @@
 /** 0xB9~0xBB：v5=9×float+8×u16（含 current_sense / encoder） */
 #define CAN_FD_DEBUG_PAYLOAD_LEN     62u
 #define CAN_FD_DEBUG_PAYLOAD_VERSION 5u
+/* Speed-loop synchronized snapshot; v5 layout plus float32 BE at bytes 58..61. */
+#define CAN_FD_DEBUG_SPEED_PAYLOAD_VERSION 6u
 
 typedef enum
 {

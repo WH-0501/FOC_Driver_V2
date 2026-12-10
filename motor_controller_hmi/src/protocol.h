@@ -23,7 +23,7 @@ struct Frame {
     bool adapterRxValid = false;
 };
 inline constexpr int normalChannelCount = 12;
-inline constexpr int channelCount = 28;
+inline constexpr int channelCount = 29;
 struct Sample {
     double time = 0;
     quint32 node = 1;
