@@ -31,7 +31,7 @@ void reference_defaults(motor_config_t *config)
   config->limits.vq_limit = BUS_VOLTAGE * ONE_DIV_SQRT_3;
   config->limits.temp_limit = DEF_TEMP_LIMIT;
 
-  config->motion.max_speed_rad_s = MAX_VELOCITY_RAD_S;
+  config->motion.max_speed_rad_s = MAX_VELOCITY_RAD_S / GEAR_RATIO;
   config->motion.max_accel_rad_s2 = MAX_ACC_RAD_S2;
   config->motion.max_jerk_rad_s3 = MAX_JERK_RAD_S3;
 
