@@ -195,33 +195,7 @@ static void foc_speed_open_control(motor_handle_t *m, float target_speed)
   foc_voltage(m, rt->open_loop_uq, 0.0f, rt->open_loop_elec_angle_rad);
 }
 
-static void foc_update_speed_pid(motor_handle_t *m, float target_speed)
-{
-  motor_runtime_t *rt = motor_runtime(m);
-  float iq_cmd = 0.0f;
-  uint32_t start_ticks;
-
-  if (m == NULL)
-  {
-    return;
-  }
-
-  start_ticks = dwt_get_ticks();
-  if (foc_pid_calc(&m->velocity_pid,
-                   &m->config.pid.velocity,
-                   target_speed,
-                   m->state.joint.velocity_rad_s,
-                   &iq_cmd) != ERR_NONE)
-  {
-    m->velocity_pid.last_output = 0.0f;
-  }
-  if (rt != NULL)
-  {
-    rt->foc_vel_loop_us = dwt_elapsed_us(start_ticks, dwt_get_ticks());
-  }
-}
-
-static float foc_position_speed_ref(motor_handle_t *m, float target_pos)
+static float foc_position_loop(motor_handle_t *m, float target_pos)
 {
   motor_runtime_t *rt = motor_runtime(m);
   float speed_cmd = 0.0f;
@@ -250,6 +224,29 @@ static float foc_position_speed_ref(motor_handle_t *m, float target_pos)
   return speed_cmd;
 }
 
+static float foc_speed_loop(motor_handle_t *m, float target_speed)
+{
+  motor_runtime_t *rt = motor_runtime(m);
+  float iq_cmd = 0.0f;
+  uint32_t start_ticks;
+
+  if (m == NULL) return iq_cmd;
+  start_ticks = dwt_get_ticks();
+  if (foc_pid_calc(&m->velocity_pid,
+                  &m->config.pid.velocity,
+                  target_speed,
+                  m->state.joint.velocity_rad_s,
+                  &iq_cmd) != ERR_NONE)
+  {
+    iq_cmd = 0.0f;
+  }
+  if (rt != NULL)
+  {
+    rt->foc_vel_loop_us = dwt_elapsed_us(start_ticks, dwt_get_ticks());
+  }
+  return iq_cmd;
+}
+
 static void foc_reject_control_mode(motor_handle_t *m)
 {
   motor_disarm(m);
@@ -264,8 +261,16 @@ static void foc_reject_control_mode(motor_handle_t *m)
   }
 }
 
+/**
+ * @brief 控制环
+ * 
+ * @param m: 电机句柄
+ * @param rt: 运行时状态
+ * @param outer_tick: 外环周期标志
+ */
 static void foc_control_run(motor_handle_t *m, motor_runtime_t *rt, bool outer_tick)
 {
+  static float iq_ref = 0.0f;
 
   if (rt != NULL)
   {
@@ -278,18 +283,29 @@ static void foc_control_run(motor_handle_t *m, motor_runtime_t *rt, bool outer_t
 
   switch (m->ctrl_mode)
   {
+    case CTRL_MODE_POSITION:
+    {
+      if (outer_tick)
+      {
+        float speed_cmd = foc_position_loop(m, m->ref.position_rad);
+        iq_ref = foc_speed_loop(m, speed_cmd);
+      }
+      break;
+    }
+    case CTRL_MODE_SPEED:
+    {
+      if (outer_tick)
+      {
+        iq_ref = foc_speed_loop(m, m->ref.speed_rad_s);
+      }
+      break;
+    }
     /* PT-compatible torque and cyclic torque share protection and current PID.
      * CST consumes the latest host Iq each ISR; no host-rate interpolation. */
     case CTRL_MODE_CST:
     case CTRL_MODE_TORQUE:
     {
-      float iq_limit = m->config.limits.iq_limit;
-      float iq_ref = m->ref.iq;
-
-      if (iq_limit > 0.0f)
-      {
-        iq_ref = CLAMP(iq_ref, -iq_limit, iq_limit);
-      }
+      iq_ref = m->ref.iq;
       if (rt != NULL) {
         /** 扭矩模式下，电机轴速度限制值. 避免电机轴速度超过限制值，导致电机轴过热。 */
         float limited = speed_limit_soft_iq(iq_ref, m->state.shaft.velocity_rad_s,
@@ -298,20 +314,8 @@ static void foc_control_run(motor_handle_t *m, motor_runtime_t *rt, bool outer_t
         iq_ref = limited;
         rt->current_iq_limited = iq_ref;
       }
-      foc_current(m, rt, iq_ref);
       break;
     }
-    case CTRL_MODE_SPEED:
-    case CTRL_MODE_POSITION:
-      if (outer_tick)
-      {
-        float target_speed = m->ctrl_mode == CTRL_MODE_POSITION
-                           ? foc_position_speed_ref(m, m->ref.position_rad)
-                           : m->ref.speed_rad_s;
-        foc_update_speed_pid(m, target_speed);
-      }
-      foc_current(m, rt, m->velocity_pid.last_output);
-      break;
     case CTRL_MODE_SPEED_OPEN_LOOP:
       foc_speed_open_control(m, m->ref.speed_rad_s);
       break;
@@ -320,6 +324,14 @@ static void foc_control_run(motor_handle_t *m, motor_runtime_t *rt, bool outer_t
       break;
   }
 
+  if (m->ctrl_mode < CTRL_MODE_SPEED_OPEN_LOOP) {
+    float iq_limit = m->config.limits.iq_limit;
+    if (iq_limit > 0.0f)
+    {
+      iq_ref = CLAMP(iq_ref, -iq_limit, iq_limit);
+    }
+    foc_current(m, rt, iq_ref);
+  }
 }
 
 /* RUNNING backend. The FSM has already committed wake-up and arming.

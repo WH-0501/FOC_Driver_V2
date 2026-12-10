@@ -253,6 +253,12 @@ void foc_on_fault_latched(motor_handle_t *m)
   foc_fsm_next_state(m, STATE_FAULT);
 }
 
+/**
+ * @brief 状态机循环：
+ * 
+ * @param outer_tick: 外环周期标志
+ * @param loop_start_ticks: 循环开始时间戳
+ */
 void foc_fsm_loop(motor_handle_t *m, bool outer_tick, uint32_t loop_start_ticks)
 {
   motor_runtime_t *rt;

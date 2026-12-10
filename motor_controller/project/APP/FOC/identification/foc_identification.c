@@ -11,10 +11,8 @@
 #include "dwt_profile_delay.h"
 #include <float.h>
 #include <math.h>
-#include <string.h>
 
 static ident_engine_t engine;
-static motor_param_t original;
 static uint32_t previous_ticks;
 static bool have_previous;
 static volatile bool ready;
@@ -90,7 +88,6 @@ error_t foc_ident_prepare(motor_handle_t *m, ident_mode_t mode, const ident_conf
    * the previous result, so rejected requests preserve it. */
   if (!ident_engine_start(&engine, &c, mode, FOC_CURRENT_PERIOD_S,
                           m->config.param.pole_pairs, &seed, m->state.shaft.position_rad)) return ERR_PARAM;
-  original = m->config.param;
   have_previous = false; ready = false;
   completion_error = ERR_NONE;
   __DMB(); motor_runtime(m)->cal_job = MOTOR_CAL_IDENT;
@@ -126,15 +123,14 @@ error_t foc_ident_apply(motor_handle_t *m) {
   if (!m || m != motor_get_handler()) return ERR_NULL;
   irq = __get_PRIMASK(); __disable_irq();
   if (!foc_ident_active(m) && engine.stage == IDENT_DONE && engine.result.valid &&
-      m->fsm == STATE_IDLE && !motor_is_armed(m) && !m->fault.latched &&
-      memcmp(&original, &m->config.param, sizeof(original)) == 0) {
+      m->fsm == STATE_IDLE && !motor_is_armed(m) && !m->fault.latched) {
     if (engine.result.valid & 1u) {
       m->config.param.phase_resistance = engine.result.rs;
       m->config.param.inductance_d = engine.result.ld;
       m->config.param.inductance_q = engine.result.lq;
     }
     if (engine.result.valid & 2u) m->config.param.flux_linkage = engine.result.flux;
-    original = m->config.param; ret = ERR_NONE;
+    ret = ERR_NONE;
   }
   __set_PRIMASK(irq); return ret;
 }
@@ -234,7 +230,8 @@ bool foc_ident_run_isr(motor_handle_t *m) {
   if (!ident_engine_active(&engine)) return false;
 
   if (!motor_is_armed(m)) { return fail(IDENT_EXTERNAL); }
-  m->state.v_d = out.vd; m->state.v_q = out.vq;
+  m->state.v_d = out.vd; 
+  m->state.v_q = out.vq;
   foc_voltage(m, out.vq, out.vd, m->state.theta_elec_rad);
   
   if (m->fault.latched || !motor_is_armed(m)) return fail(IDENT_EXTERNAL);

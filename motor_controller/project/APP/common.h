@@ -190,14 +190,14 @@
 #define DEF_PHASE_IMBALANCE_WARN_RATIO (0.0f)
 
 /* PID 参数 */
-#define DEF_POS_KP (2.0f)
+#define DEF_POS_KP (4.0f)
 #define DEF_POS_KI (0.0f)
 #define DEF_POS_KD (0.0f)
 #define DEF_POS_RAMP (0.0f)
 #define DEF_POS_LIMIT (0.0f)
 #define DEF_POS_D_FILTER (0.0f)
-#define DEF_VEL_KP (0.0008f)
-#define DEF_VEL_KI (0.003f)
+#define DEF_VEL_KP (0.1f)
+#define DEF_VEL_KI (0.4f)
 #define DEF_VEL_KD (0.0f)
 #define DEF_VEL_RAMP (0.0f)
 #define DEF_VEL_LIMIT (0.0f)

@@ -193,8 +193,6 @@ static void identification_and_wire(bool reuse_alignment) {
   foc_ident_status_t unchanged=status();
   assert(unchanged.stage==IDENT_DONE && unchanged.result.valid==s.result.valid);
   assert(unchanged.result.rs==s.result.rs && unchanged.result.ld==s.result.ld && !armed);
-  motor.config.param.pole_pairs=6;assert(foc_ident_apply(&motor)==ERR_STATE);
-  motor.config.param.pole_pairs=5;
   wire_command(IDENT_CMD_APPLY,&version,1);
   assert(response[1]==0 && response[2]==IDENT_DONE && response[4]==1u);
   assert(motor.config.param.phase_resistance==s.result.rs && motor.config.param.flux_linkage==0.04f);
