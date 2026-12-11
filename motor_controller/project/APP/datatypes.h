@@ -149,7 +149,7 @@ typedef struct
  */
 typedef struct
 {
-  float max_speed_rad_s;   ///< 最大角速度 [rad/s]（|ω|）
+  float max_speed_rad_s;   ///< 最大角速度 [rad/s]（|ω|）. 最大运行速度, 在 PID 之外
   float max_accel_rad_s2;  ///< 最大角加速度 [rad/s²]（|dω/dt|）
   float max_jerk_rad_s3;   ///< 最大加加速度（jerk）[rad/s³]
   float max_snap_rad_s4;   ///< 最大 snap（角加速度对时间的导数）[rad/s⁴]，不用则 0

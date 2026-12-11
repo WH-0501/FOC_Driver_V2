@@ -31,6 +31,7 @@
 #define MAX_VELOCITY_RAD_S (RPM_TO_RAD_PER_SEC(MAX_VELOCITY_RPM)) ///< 最大速度 [rad/s]
 #define MAX_ACC_RAD_S2 (100.0f) ///< 最大加速度 [rad/s²]
 #define MAX_JERK_RAD_S3 (1000.0f) ///< 最大加加速度 [rad/s³]
+#define MAX_VELOCITY_RAD_RATIO (0.9f) ///< 当前速度不稳定，因此控制最高速度限制在 90% 以内，避免过冲触发超速保护
 
 #define CPU_CLOCK_HZ (180000000.0f) ///< 180MHz
 
@@ -208,8 +209,8 @@
 // #define DEF_CUR_RAMP (0.0f)
 // #define DEF_CUR_LIMIT (0.0f)
 // #define DEF_CUR_D_FILTER (0.0f)
-#define DEF_Q_KP (1.0f)
-#define DEF_Q_KI (1507.96f)
+#define DEF_Q_KP (3.015869f)
+#define DEF_Q_KI (16586.91f)
 #define DEF_Q_KD (0.0f)
 #define DEF_Q_RAMP (0.0f)
 #define DEF_Q_LIMIT (0.0f)

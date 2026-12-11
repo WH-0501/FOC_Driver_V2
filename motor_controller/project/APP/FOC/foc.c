@@ -205,6 +205,7 @@ static float foc_position_loop(motor_handle_t *m, float target_pos)
     return 0.0f;
   }
   start_ticks = dwt_get_ticks();
+  // 输出的 speed_cmd 会限制在 m->config.pid.position.limit 范围内
   (void)foc_pid_calc(&m->position_pid,
                      &m->config.pid.position,
                      target_pos,
@@ -214,7 +215,7 @@ static float foc_position_loop(motor_handle_t *m, float target_pos)
   {
     rt->foc_pos_loop_us = dwt_elapsed_us(start_ticks, dwt_get_ticks());
   }
-  if (m->config.motion.max_speed_rad_s > 0.0f)
+  if (m->config.motion.max_speed_rad_s > 0.0f) /// TODO: 通过 PID limit 限制,可考虑取消
   {
     speed_cmd = CLAMP(speed_cmd,
                       -m->config.motion.max_speed_rad_s,
