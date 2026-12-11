@@ -50,7 +50,7 @@ class Window : public QMainWindow {
     QLabel *stepDetail_;
     QPushButton *nextStep_;
     QLineEdit *query_;
-    std::array<std::array<QDoubleSpinBox *, 3>, 3> pid_{};
+    std::array<std::array<QDoubleSpinBox *, 7>, 3> pid_{};
     QJsonObject testResults_;
     QHash<quint64, std::function<void(QJsonObject)>> callbacks_;
     QHash<quint64, std::function<void(QString)>> failures_;

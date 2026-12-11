@@ -36,6 +36,13 @@ QDoubleSpinBox *number(double low, double high, double value, int digits = 4) {
     w->setSingleStep(std::pow(10, -qMin(digits, 2)));
     return w;
 }
+void showUnavailablePid(QDoubleSpinBox *field, const QString &text) {
+    QSignalBlocker block(field);
+    field->setSpecialValueText(text);
+    field->setValue(field->minimum());
+    field->setEnabled(false);
+    field->setStyleSheet("");
+}
 } // namespace
 Window::Window(bool factory, bool locked, bool smoke) : smoke_(smoke), locked_(locked) {
     qApp->installEventFilter(this);
@@ -70,6 +77,8 @@ Window::Window(bool factory, bool locked, bool smoke) : smoke_(smoke), locked_(l
         Qt::QueuedConnection);
     debugVisible_[0] = debugVisible_[11] = true;
     connect(&session, &Session::connectionChanged, this, [this](bool on, QString text) {
+        for (auto &loop : pid_) for (int k=3; k<7; ++k)
+            if (loop[k]) showUnavailablePid(loop[k], "未读取");
         connectionLabel_->setText(on ? "●  " + text : "○  未连接");
         connectionLabel_->setToolTip(text);
         connect_->setText(on ? "断开连接" : "连接设备");
@@ -122,8 +131,16 @@ Window::Window(bool factory, bool locked, bool smoke) : smoke_(smoke), locked_(l
         if (fn)
             fn(o);
         if (n == node() && c >= 0x47 && c <= 0x49 && o.contains("P")) {
-            QStringList keys = {"P", "I", "D"};
-            for (int k = 0; k < 3; k++) {
+            QStringList keys = {"P", "I", "D", "limit", "i_limit", "ramp", "d_filter"};
+            for (int k = 0; k < 7; k++) {
+                if (k >= 3) {
+                    if (!o["pid_extended"].toBool()) {
+                        showUnavailablePid(pid_[c - 0x47][k], "固件不支持");
+                        continue;
+                    }
+                    pid_[c - 0x47][k]->setSpecialValueText("");
+                    pid_[c - 0x47][k]->setEnabled(true);
+                }
                 QSignalBlocker block(pid_[c - 0x47][k]);
                 pid_[c - 0x47][k]->setValue(o[keys[k]].toDouble());
                 pid_[c - 0x47][k]->setStyleSheet("");
@@ -418,6 +435,7 @@ void Window::buildUi() {
         debugMask_ = 0;
         debugToken_ = 0;
         debugConfirmed_ = debugPending_ = false;
+        for (auto &loop : pid_) for (int k=3; k<7; ++k) showUnavailablePid(loop[k], "未读取");
         session.selectNode(node());
         scope_->clearDisplay();
     });
@@ -1082,26 +1100,51 @@ QWidget *Window::pidPage() {
     QVBoxLayout *l;
     auto w = page("环路调参",
                   "Q12 精确量化 · 参数修改仅保存在本地，写入后回读确认。电流环 "
-                  "Ki_phys = Ki_config × 10000。",
+                  "Ki_phys = Ki_config × 10000。扩展参数先读取，支持后开放；写入 RAM，Flash 另行保存。",
                   l);
     QStringList names = {"位置环 / POSITION", "速度环 / VELOCITY", "电流环 / CURRENT"};
     for (int loop = 0; loop < 3; loop++) {
         auto group = new QGroupBox(names[loop]);
-        auto form = new QFormLayout(group);
-        for (int k = 0; k < 3; k++) {
-            pid_[loop][k] = number(0, 65535.0 / 4096, 0, 6);
-            form->addRow(QStringList{"Kp", "Ki_config", "Kd"}[k], pid_[loop][k]);
+        auto form = new QGridLayout(group);
+        form->setColumnStretch(1, 1);
+        form->setColumnStretch(3, 1);
+        form->setHorizontalSpacing(20);
+        const QString unit = loop == 0 ? "rad/s（输出轴）" : loop == 1 ? "A" : "V";
+        const QString rampUnit = loop == 0 ? "rad/s²（输出轴）" : loop == 1 ? "A/s" : "V/s";
+        const QStringList labels = {"Kp", "Ki_config", "Kd", "limit · " + unit,
+            "i_limit · " + unit, "ramp · " + rampUnit, "d_filter · 0～1"};
+        for (int k = 0; k < 7; k++) {
+            pid_[loop][k] = number(k == 3 || k == 4 ? .000001 : 0,
+                                  k < 3 ? 65535.0 / 4096 : k == 6 ? 1 : 1000000, 0, 6);
+            pid_[loop][k]->setObjectName(QString("pid_%1_%2").arg(loop).arg(k));
+            if (k >= 3) showUnavailablePid(pid_[loop][k], "未读取");
+            const int row = k < 3 ? k : k - 3;
+            const int column = k < 3 ? 0 : 2;
+            form->addWidget(new QLabel(labels[k]), row, column);
+            form->addWidget(pid_[loop][k], row, column + 1);
             connect(pid_[loop][k], &QDoubleSpinBox::valueChanged, this,
                     [this, loop, k] { pid_[loop][k]->setStyleSheet("border-color:#55b3ff;color:#55b3ff"); });
         }
+        auto hint = new QLabel("limit：PID 输出上限，仍受系统限幅约束；i_limit：积分幅值上限（正数，Ki=0 关闭积分）；"
+                               "ramp：输出每秒最大变化量，0 关闭；d_filter：微分平滑系数，Kd=0 时无作用。"
+                               + QString(loop == 2 ? " 电流增益同步 Id/Iq；扩展参数只修改 Iq。" : ""));
+        hint->setWordWrap(true); form->addWidget(hint, 4, 0, 1, 4);
         auto row = new QHBoxLayout;
         button(row, "读取", [this, loop] { request(0x47 + loop); });
         button(row, "写入并回读", [this, loop] {
-            safeAction(0x42 + loop,
-                       pid(pid_[loop][0]->value(), pid_[loop][1]->value(), pid_[loop][2]->value()),
-                       "写入该环 PID？", [this, loop](QJsonObject) { request(0x47 + loop); });
+            const auto &v = pid_[loop];
+            const bool extended = v[3]->isEnabled();
+            const QByteArray payload = extended
+                ? pidSettings(v[0]->value(), v[1]->value(), v[2]->value(), v[3]->value(),
+                              v[4]->value(), v[5]->value(), v[6]->value())
+                : pid(v[0]->value(), v[1]->value(), v[2]->value());
+            safeAction(0x42 + loop, payload, "写入该环 PID？", [this, loop, payload](QJsonObject o) {
+                if (QByteArray::fromHex(o["hex"].toString().toLatin1()).left(payload.size()) != payload)
+                    log("WARNING", "PID 写入回读不一致，请核对设备参数");
+                request(0x47 + loop);
+            });
         });
-        form->addRow(row);
+        form->addLayout(row, 5, 0, 1, 4);
         l->addWidget(group);
     }
     auto row = new QHBoxLayout;

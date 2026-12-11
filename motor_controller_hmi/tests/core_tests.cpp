@@ -11,6 +11,25 @@ using namespace mt;
 class CoreTests : public QObject {
     Q_OBJECT
   private slots:
+    void extendedPidSettings() {
+        auto p=pidSettings(.85,.4,0,6.28,5.0,1200,.25);
+        QCOMPARE(p.size(),24); QCOMPARE(p.mid(6,2),QByteArray::fromHex("a101"));
+        QCOMPARE(p.mid(16,4),QByteArray::fromHex("44960000"));
+        for(int c=0x47;c<=0x49;++c) {
+            auto o=response(c,p,Version::V2);
+            QVERIFY(o["pid_extended"].toBool()); QCOMPARE(o["ramp"].toDouble(),1200.0);
+            QCOMPARE(o["i_limit"].toDouble(),5.0); QCOMPARE(o["d_filter"].toDouble(),.25);
+            QVERIFY(!response(c,p.left(6),Version::V2)["pid_extended"].toBool());
+            QVERIFY(!response(c,QByteArray(1,1),Version::V2)["ok"].toBool());
+        }
+        auto bad=p;bad.replace(8,4,QByteArray::fromHex("7fc00000"));
+        QVERIFY(!response(0x47,bad,Version::V2)["valid"].toBool());
+        QVERIFY_EXCEPTION_THROWN(pidSettings(1,0,0,0,1,0,0),std::out_of_range);
+        QVERIFY_EXCEPTION_THROWN(pidSettings(1,0,0,1,0,0,0),std::out_of_range);
+        QVERIFY_EXCEPTION_THROWN(pidSettings(1,0,0,1,1,-1,0),std::out_of_range);
+        QVERIFY_EXCEPTION_THROWN(pidSettings(1,0,0,1,1,0,1.1),std::out_of_range);
+    }
+
     void alignmentCurrentEvidenceIsOptionalAndImmutableWireData() {
         QByteArray p(62, 0); p[0]=20; p[14]=1; p[15]=3; p[60]=4; p[61]=1;
         qToBigEndian<quint32>(4, p.data()+16);

@@ -320,15 +320,15 @@ static void can_fd_custom_handle_pos_vel_curr(const uint8_t *payload, uint8_t pa
 
 static void can_fd_custom_reply_pid(uint8_t reply_cmd, const pid_param_t *pid)
 {
-  uint8_t payload[6];
+  uint8_t payload[24];
 
   if (pid == NULL)
   {
     return;
   }
 
-  can_fd_codec_pack_pid(pid->kp, pid->ki, pid->kd, payload);
-  can_fd_custom_reply(reply_cmd, payload, 6u);
+  can_fd_codec_pack_pid_settings(pid, payload);
+  can_fd_custom_reply(reply_cmd, payload, sizeof(payload));
 }
 
 #define CAN_FD_SPEED_LIMIT_FLAG_HARD_OVERSPEED  0x0001u
@@ -815,7 +815,11 @@ static void can_fd_custom_handle_command(uint8_t cmd, const uint8_t *payload, ui
                            cmd == CAN_FD_CMD_SET_VEL_PID ? &m->config.pid.velocity : &m->config.pid.iq;
         uint8_t reply = cmd == CAN_FD_CMD_SET_POS_PID ? CAN_FD_CMD_GET_POS_PID :
                         cmd == CAN_FD_CMD_SET_VEL_PID ? CAN_FD_CMD_GET_VEL_PID : CAN_FD_CMD_GET_CUR_PID;
-        can_fd_codec_unpack_pid(payload, &pid->kp, &pid->ki, &pid->kd);
+        if (!can_fd_codec_unpack_pid_settings(payload, payload_len, pid)) {
+          reply_payload[0] = ERR_PARAM;
+          can_fd_custom_reply(reply, reply_payload, 1u);
+          break;
+        }
         if (cmd == CAN_FD_CMD_SET_CUR_PID)
         {
           /* Only gains are shared: retain independent d/q limits and state. */

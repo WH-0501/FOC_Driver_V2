@@ -264,6 +264,20 @@ QByteArray pid(double p, double i, double d) {
     }
     return b;
 }
+QByteArray pidSettings(double p, double i, double d, double limit, double iLimit,
+                      double ramp, double dFilter) {
+    if (!(limit > std::numeric_limits<float>::epsilon()) ||
+        !(iLimit >= std::numeric_limits<float>::epsilon()) || dFilter > 1)
+        throw std::out_of_range("PID settings range");
+    QByteArray b = pid(p, i, d) + QByteArray::fromHex("a101");
+    for (double v : {limit, iLimit, ramp, dFilter}) {
+        if (!std::isfinite(v) || v < 0 || v > std::numeric_limits<float>::max())
+            throw std::out_of_range("PID settings finite range");
+        float f = float(v); quint32 bits; memcpy(&bits, &f, 4);
+        char bytes[4]; qToBigEndian(bits, bytes); b.append(bytes, 4);
+    }
+    return b;
+}
 QByteArray combinedTarget(quint8 node, int command, double position, double velocity, double current,
                           Version v) {
     QByteArray b(1, char(node));
@@ -466,7 +480,21 @@ QJsonObject response(quint8 c, const QByteArray &p, Version) {
         o["valid"]=true;
         return o;
     }
+    if (c >= 0x47 && c <= 0x49 && p.size() == 1)
+        return {{"valid", true}, {"ok", false}, {"error", quint8(p[0])}, {"message", "PID 参数被设备拒绝"}};
     if (c >= 0x47 && c <= 0x49 && p.size() >= 6) {
+        o["pid_extended"] = false;
+        if (p.size() >= 24 && quint8(p[6]) == 0xa1 && p[7] == 1) {
+            const QStringList keys = {"limit", "i_limit", "ramp", "d_filter"};
+            for (int k=0; k<4; ++k) {
+                quint32 bits=qFromBigEndian<quint32>(p.constData()+8+4*k);
+                float v; memcpy(&v,&bits,4);
+                if (!std::isfinite(v) || v < 0 || (k==3 && v>1))
+                    return {{"valid", false}};
+                o[keys[k]]=v;
+            }
+            o["pid_extended"] = true;
+        }
         o["P"] = u16(p, 0) / 4096.0;
         o["I"] = u16(p, 2) / 4096.0;
         o["D"] = u16(p, 4) / 4096.0;

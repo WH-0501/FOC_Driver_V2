@@ -215,7 +215,7 @@ static float foc_position_loop(motor_handle_t *m, float target_pos)
   {
     rt->foc_pos_loop_us = dwt_elapsed_us(start_ticks, dwt_get_ticks());
   }
-  if (m->config.motion.max_speed_rad_s > 0.0f) /// TODO: 通过 PID limit 限制,可考虑取消
+  if (m->config.motion.max_speed_rad_s > 0.0f) /// TODO: 通过 PID limit 限制,可考虑取消此限制
   {
     speed_cmd = CLAMP(speed_cmd,
                       -m->config.motion.max_speed_rad_s,

@@ -20,6 +20,7 @@ code=r'''
 #include "motor.h"
 #include "can_fd_custom.h"
 #include "can_fd_custom_codec.h"
+#include <math.h>
 static bool disabled;
 static unsigned clears,replies;
 static uint8_t last_cmd,last[6];
@@ -28,7 +29,11 @@ static void mc_clear_pid_state(void){++clears;}
 static void can_fd_custom_reply_pid(uint8_t cmd,const pid_param_t *pid){
   ++replies;last_cmd=cmd;can_fd_codec_pack_pid(pid->kp,pid->ki,pid->kd,last);
 }
+static void can_fd_custom_reply(uint8_t cmd,const uint8_t *p,uint8_t len){
+  ++replies;last_cmd=cmd;assert(len==1 && p[0]==ERR_PARAM);
+}
 static void handle(motor_handle_t *m,uint8_t cmd,const uint8_t *payload,uint8_t payload_len){
+uint8_t reply_payload[1];
 switch(cmd){
 '''+branches+r'''
 default:assert(0);}}
@@ -63,6 +68,35 @@ int main(void){
     assert(clears==0&&replies==1&&last_cmd==get[k]);
     can_fd_codec_pack_pid(pid->kp,pid->ki,pid->kd,reply);
     assert(memcmp(last,reply,6)==0&&memcmp(&m,&expected,sizeof m)==0);++cases;
+  }
+  {
+    uint8_t ext[24]; pid_param_t cfg={0}, before;
+    cfg.kp=0.85f;cfg.ki=0;cfg.kd=0;cfg.limit=6.0f;cfg.i_limit=5;cfg.ramp=1200;cfg.d_filter=.25f;
+    can_fd_codec_pack_pid_settings(&cfg,ext);
+    assert(ext[6]==0xA1 && ext[7]==1 && ext[16]==0x44 && ext[17]==0x96);
+    memset(&m,0,sizeof m);m.config.pid.id.limit=7;disabled=true;clears=replies=0;
+    handle(&m,CAN_FD_CMD_SET_CUR_PID,ext,24);
+    assert(clears==1 && replies==1 && m.config.pid.iq.ramp==1200 && m.config.pid.iq.limit==6);
+    assert(m.config.pid.id.limit==7 && m.config.pid.id.ramp==0 && m.config.pid.id.kp==m.config.pid.iq.kp);
+    expected=m;disabled=false;handle(&m,CAN_FD_CMD_SET_POS_PID,ext,24);assert(!memcmp(&m,&expected,sizeof m));
+    before=m.config.pid.iq;
+    assert(!can_fd_codec_unpack_pid_settings(ext,23,&m.config.pid.iq));
+    ext[7]=2;assert(!can_fd_codec_unpack_pid_settings(ext,24,&m.config.pid.iq));ext[7]=1;
+    for(unsigned j=0;j<4;++j) {
+      float invalid[4]={NAN,INFINITY,-1.0f,0.0f};
+      for(unsigned v=0;v<4;++v) {
+        pid_param_t bad=cfg;
+        if(j==0)bad.limit=invalid[v];else if(j==1)bad.i_limit=invalid[v];
+        else if(j==2)bad.ramp=invalid[v];else bad.d_filter=invalid[v];
+        if(j>=2 && v==3)continue;
+        can_fd_codec_pack_pid_settings(&bad,ext);
+        assert(!can_fd_codec_unpack_pid_settings(ext,24,&m.config.pid.iq));
+        assert(!memcmp(&before,&m.config.pid.iq,sizeof before));
+      }
+    }
+    cfg.d_filter=1.1f;can_fd_codec_pack_pid_settings(&cfg,ext);
+    disabled=true;clears=replies=0;handle(&m,CAN_FD_CMD_SET_CUR_PID,ext,24);
+    assert(clears==0 && replies==1 && !memcmp(&before,&m.config.pid.iq,sizeof before));
   }
   printf("PASS PID commands: %u cases; exact wire/gains, d/q limits retained, short packets and enabled writes rejected\n",cases);
   return 0;

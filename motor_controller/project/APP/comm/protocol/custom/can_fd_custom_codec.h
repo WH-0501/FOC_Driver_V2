@@ -21,6 +21,10 @@ int16_t can_fd_codec_rad_to_pos_q7(float rad);
 float can_fd_codec_vel_q7_rpm_to_rad_s(int16_t raw);
 int16_t can_fd_codec_rad_s_to_vel_q7_rpm(float rad_s);
 
+/* PID settings: 6-byte Q12 gains, A1 01, four float32 BE values:
+ * limit, i_limit, ramp, d_filter. Legacy gains-only writes retain these fields. */
+void can_fd_codec_pack_pid_settings(const pid_param_t *pid, uint8_t out[24]);
+bool can_fd_codec_unpack_pid_settings(const uint8_t *in, uint8_t len, pid_param_t *pid);
 void can_fd_codec_pack_pid(float kp, float ki, float kd, uint8_t out[6]);
 void can_fd_codec_unpack_pid(const uint8_t in[6], float *kp, float *ki, float *kd);
 

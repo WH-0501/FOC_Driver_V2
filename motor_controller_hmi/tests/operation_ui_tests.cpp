@@ -5,6 +5,36 @@ using namespace mt;
 class OperationUiTests : public QObject {
     Q_OBJECT
   private slots:
+    void pidSettingsReadbackAndConnectionReset() {
+        Window w(false,false,true);
+        auto limit=w.findChild<QDoubleSpinBox*>("pid_0_3");
+        auto ramp=w.findChild<QDoubleSpinBox*>("pid_0_5");
+        QVERIFY(limit && ramp); QVERIFY(!limit->isEnabled());
+        QCOMPARE(limit->text(),QString("未读取"));QCOMPARE(ramp->text(),QString("未读取"));
+        w.startDemo();QTRY_VERIFY(w.session.telemetryFresh(1));
+        w.session.command(1,0x47,{});
+        QTRY_VERIFY(limit->isEnabled());QVERIFY(limit->value()>6);
+        QVERIFY(limit->specialValueText().isEmpty());QCOMPARE(ramp->text(),QString("0.000000"));
+        w.session.command(1,0x42,pidSettings(.85,0,0,5,4,1234,.2));
+        QTRY_COMPARE(ramp->value(),1234.0);QCOMPARE(limit->value(),5.0);
+        // A legacy gain-only write must preserve advanced parameters.
+        w.session.command(1,0x42,pid(.5,0,0));
+        QTest::qWait(100);w.session.command(1,0x47,{});
+        QTRY_COMPARE(w.findChild<QDoubleSpinBox*>("pid_0_0")->value(),.5);
+        QCOMPARE(ramp->value(),1234.0);
+        if (!qEnvironmentVariable("MOTORTUNE_PID_PREVIEW").isEmpty()) {
+            w.resize(1400,1100);w.show();
+            for(auto list:w.findChildren<QListWidget*>()) for(int i=0;i<list->count();++i)
+                if(list->item(i)->text().contains("环路调参")) list->setCurrentRow(i);
+            QTest::qWait(100);QVERIFY(w.grab().save(qEnvironmentVariable("MOTORTUNE_PID_PREVIEW")));
+        }
+        emit w.session.replied(0,1,0x47,response(0x47,pid(.5,0,0),Version::V2));
+        QTRY_COMPARE(limit->text(),QString("固件不支持"));
+        QCOMPARE(ramp->text(),QString("固件不支持"));QVERIFY(!limit->isEnabled());
+        emit w.session.connectionChanged(false,"已断开");
+        QVERIFY(!limit->isEnabled());QCOMPARE(limit->text(),QString("未读取"));
+    }
+
     void protectionRequiresDeviceReadback() {
         Window w(false,false,true);
         auto current=w.findChild<QDoubleSpinBox*>("protectionCurrent");

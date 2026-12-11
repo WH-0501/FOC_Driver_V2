@@ -66,6 +66,8 @@ QByteArray pack(quint8 counter, quint8 cmd, const QByteArray &payload = {}, bool
 std::optional<Sample> decode(const Frame &, Version);
 QByteArray target(quint8 node, double value, int channel, Version);
 QByteArray pid(double p, double i, double d);
+QByteArray pidSettings(double p, double i, double d, double limit, double iLimit,
+                      double ramp, double dFilter);
 QJsonObject response(quint8 cmd, const QByteArray &, Version);
 QString errorName(int code);
 QStringList modes(Version);

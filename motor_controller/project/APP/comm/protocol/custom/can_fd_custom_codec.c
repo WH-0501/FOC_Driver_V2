@@ -7,6 +7,46 @@
 #include "common.h"
 #include "foc_math.h"
 #include <stddef.h>
+#include <string.h>
+#include <float.h>
+
+void can_fd_codec_pack_pid_settings(const pid_param_t *pid, uint8_t out[24])
+{
+  const float values[4] = {pid->limit, pid->i_limit, pid->ramp, pid->d_filter};
+  unsigned i;
+  can_fd_codec_pack_pid(pid->kp, pid->ki, pid->kd, out);
+  out[6] = 0xA1u; out[7] = 1u;
+  for (i = 0; i < 4; ++i) {
+    uint32_t bits; memcpy(&bits, &values[i], 4);
+    out[8+4*i] = (uint8_t)(bits >> 24); out[9+4*i] = (uint8_t)(bits >> 16);
+    out[10+4*i] = (uint8_t)(bits >> 8); out[11+4*i] = (uint8_t)bits;
+  }
+}
+
+bool can_fd_codec_unpack_pid_settings(const uint8_t *in, uint8_t len, pid_param_t *pid)
+{
+  pid_param_t next = *pid;
+  if (len < 6u) return false;
+  if (len > 8u) {
+    float values[4]; unsigned i;
+    if (len < 24u || in[6] != 0xA1u || in[7] != 1u) return false;
+    for (i = 0; i < 4; ++i) {
+      uint32_t bits = ((uint32_t)in[8+4*i] << 24) | ((uint32_t)in[9+4*i] << 16) |
+                      ((uint32_t)in[10+4*i] << 8) | in[11+4*i];
+      memcpy(&values[i], &bits, 4);
+      if (!(values[i] >= 0.0f && values[i] <= FLT_MAX)) return false;
+    }
+    /* Match the current PID's accepted integral limit; zero Ki disables I. */
+    if (values[0] <= FLT_EPSILON || values[1] < FLT_EPSILON || values[3] > 1.0f) return false;
+    next.limit=values[0]; 
+    next.i_limit=values[1]; 
+    next.ramp=values[2]; 
+    next.d_filter=values[3];
+  }
+  can_fd_codec_unpack_pid(in, &next.kp, &next.ki, &next.kd);
+  *pid = next;
+  return true;
+}
 
 /* V1 保护子码（周期 error：BIT7=0，BIT6~0=子码） */
 #define CAN_FD_PROT_HW_OCP           0x01u

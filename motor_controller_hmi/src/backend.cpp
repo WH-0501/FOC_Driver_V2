@@ -97,9 +97,9 @@ class DemoBackend final : public CanBackend {
     void open(const Connection &c) override {
         version = c.version;
         timer.start();
-        parameters[0x47] = pid(1, .1, 0);
-        parameters[0x48] = pid(.5, .02, 0);
-        parameters[0x49] = pid(.2, .001, 0);
+        parameters[0x47] = pidSettings(1, .1, 0, 6.283185, 5.34, 0, 0);
+        parameters[0x48] = pidSettings(.5, .02, 0, 1.5, 1.275, 0, 0);
+        parameters[0x49] = pidSettings(.2, .001, 0, 13.85, 11.77, 0, 0);
         parameters[0x4a] = be16(4096) + be16(100);
         parameters[0x4b] = be16(80) + be16(1500) + QByteArray::fromHex("1220");
     }
@@ -207,7 +207,12 @@ class DemoBackend final : public CanBackend {
         } else if (parameters.contains(cmd))
             result = parameters[cmd];
         else if (cmd >= 0x42 && cmd <= 0x46) {
-            parameters[cmd + 5] = p.left(cmd == 0x45 ? 4 : 6);
+            if (cmd <= 0x44 && p.size() >= 24 && quint8(p[6]) == 0xa1 && p[7] == 1)
+                parameters[cmd + 5] = p.left(24);
+            else if (cmd <= 0x44)
+                parameters[cmd + 5] = p.left(6) + parameters[cmd + 5].mid(6);
+            else
+                parameters[cmd + 5] = p.left(cmd == 0x45 ? 4 : 6);
             result = parameters[cmd + 5];
             cmd += 5;
         } else if (cmd == 0xb5 || cmd == 0xb6) {
