@@ -55,7 +55,7 @@ error_t foc_pid_calc(pid_state_t *pid, const pid_param_t *param, float target, f
     return ERR_PARAM;
   }
 
-  if (param->i_limit == 0.0f)
+  if (param->ki == 0.0f || param->i_limit == 0.0f)
   {
     pid->last_integral = 0.0f;
   }
@@ -109,12 +109,12 @@ error_t foc_pid_calc(pid_state_t *pid, const pid_param_t *param, float target, f
   if (out_unlimited > param->limit)
   {
     *output = param->limit;
-    pid->last_integral += (*output - out_unlimited) * /*param->kb*/ 2.0f;
+    if (param->ki != 0.0f) pid->last_integral += (*output - out_unlimited) * /*param->kb*/ 2.0f;
   }
   else if (out_unlimited < -param->limit)
   {
     *output = -param->limit;
-    pid->last_integral += (*output - out_unlimited) * /*param->kb*/ 2.0f;
+    if (param->ki != 0.0f) pid->last_integral += (*output - out_unlimited) * /*param->kb*/ 2.0f;
   }
   else
   {
@@ -180,6 +180,7 @@ error_t foc_pid_calc_iq_current(pid_state_t *pid, const pid_param_t *param, floa
   error = target - feedback;
   P = param->kp * error;
 
+  if (param->ki == 0.0f) pid->last_integral = 0.0f;
   ki_dt = param->ki * FOC_PID_CUR_KI_SCALE * pid->dt;
   if (ki_dt != 0.0f && param->i_limit > 0.0f)
   {
@@ -199,12 +200,12 @@ error_t foc_pid_calc_iq_current(pid_state_t *pid, const pid_param_t *param, floa
   if (out_unlimited > limit)
   {
     *output = limit;
-    pid->last_integral += (*output - out_unlimited) * 2.0f;
+    if (param->ki != 0.0f) pid->last_integral += (*output - out_unlimited) * 2.0f;
   }
   else if (out_unlimited < -limit)
   {
     *output = -limit;
-    pid->last_integral += (*output - out_unlimited) * 2.0f;
+    if (param->ki != 0.0f) pid->last_integral += (*output - out_unlimited) * 2.0f;
   }
   else
   {
